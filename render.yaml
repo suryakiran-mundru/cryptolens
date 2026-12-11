@@ -1,0 +1,18 @@
+databases:
+  - name: cryptolens-db
+    databaseName: cryptolens
+    user: cryptolens_user
+    plan: free
+
+services:
+  - type: web
+    name: cryptolens-streamlit
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: streamlit run app.py --server.port $PORT --server.address 0.0.0.0
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: cryptolens-db
+          property: connectionString
