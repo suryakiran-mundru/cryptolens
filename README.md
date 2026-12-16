@@ -1,59 +1,55 @@
-# CryptoLens (Streamlit + Render PostgreSQL)
+# CryptoLens — Cryptocurrency Analytics & Portfolio Management Platform
 
-> **“Understand cryptocurrency market behavior.”**
+> **“Understand, Track and Analyze Your Cryptocurrency Investments.”**
 
-CryptoLens is a mobile-friendly Streamlit dashboard that collects historical daily prices and trading volumes for **Bitcoin (`BTC-USD`)**, **Ethereum (`ETH-USD`)**, and **Solana (`SOL-USD`)** from **Coinbase Exchange**, stores them in **Render PostgreSQL** (with automatic local SQLite fallback for local development), and presents interactive charts and side-by-side comparisons.
+CryptoLens is a responsive, mobile-friendly Streamlit + Render PostgreSQL web application combining live market exploration, Coinbase Exchange historical analysis, multi-portfolio management, watchlists, price alerts, investment reports (CSV/PDF), and role-based user authentication.
 
-> **Market Observation Only:** CryptoLens is built for observing historical cryptocurrency market behavior, not financial or investment advice.
+> **Market Observation & Portfolio Tracker:** CryptoLens is built for observing market behavior and tracking personal holdings — not financial or investment advice.
 
-## Features
+## Key Features
 
-- **Coins & Time Windows:** Select `BTC`, `ETH`, or `SOL` over **7-day**, **30-day**, or **90-day** periods.
-- **Key Metrics & Charts:**
-  - Closing price in USD + **7-day moving average** overlaid on the price chart.
-  - Period percentage change (`7D`, `30D`, `90D`).
-  - Daily trading volume labeled explicitly in **units of the selected coin** (`BTC`, `ETH`, or `SOL`) with a dashed period-average line.
-- **Individual Date Inspector:** Pick any date in the selected window to inspect exact Open, High, Low, Close (USD), 7-Day Moving Average, daily move, and trading volume—plus a full historical data table.
-- **Side-by-Side Comparison:** Compare two coins over the same period, normalized to `0.00%` on the exact same starting date alongside a comparative metrics table.
-- **Freshness & Source Transparency:** Displays `Coinbase Exchange`, the latest candle date, last UTC sync timestamp, and active database backend (`Render PostgreSQL` or `Local SQLite`).
+- **Authentication & Security (`src/auth.py`):**
+  - Registration & login with `bcrypt` password hashing and strength validation
+  - Email verification codes & password reset (SMTP when configured, with in-app verification fallback)
+  - Optional **Google OAuth2** (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`)
+  - **Two-Factor Authentication (TOTP 2FA)** with QR code setup (`pyotp` + `qrcode`)
+  - **Remember Me** persistent sessions, **Guest Mode**, and **User / Admin RBAC**
+- **Home Dashboard (`src/views/home_view.py`):**
+  - Portfolio value, invested amount, total P&L, daily P&L, overall return %, and asset count
+  - Global market cap, 24h volume, BTC/ETH dominance, top gainers/losers, trending, recently viewed, portfolio performance graph, market overview chart, and crypto news
+- **Market Explorer & Coin Details (`src/views/market_view.py`, `src/views/coin_detail_view.py`):**
+  - Search with live suggestions, category filters (`AI`, `Meme`, `Stablecoins`, `DeFi`, `Gaming`, `Layer 1`, `Layer 2`, `Web3`), price/market-cap/volume filters, `1h`/`24h`/`7d` metrics, 7-day sparklines, and pagination
+  - Dedicated coin details with `1H`/`24H`/`7D`/`30D`/`90D`/`1Y`/`ALL` price line & OHLC candlestick charts, ATH/ATL, supply stats, project links, news, and quick actions
+- **Coinbase Exchange Comparison (`src/views/coinbase_compare_view.py`):**
+  - Stores daily `BTC-USD`, `ETH-USD`, and `SOL-USD` candles from Coinbase Exchange in PostgreSQL/SQLite with `7D`/`30D`/`90D` windows, 7-day moving average, coin-unit volume, date inspector, and normalized two-coin comparison
+- **Portfolios, Watchlist, Alerts & Reports (`src/views/portfolio_view.py`, `src/portfolio.py`):**
+  - Multiple portfolios per user, live P&L & allocation charts, watchlist stars, price alerts, and **CSV / PDF** investment report downloads
+- **Admin Panel (`src/views/account_view.py`):**
+  - System/database metrics, user role & verification management, and manual Coinbase sync
 
 ## Local Development
 
 ```bash
+cd cryptolens-streamlit
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-By default, if `DATABASE_URL` is not set, CryptoLens uses a local SQLite database at `data/cryptolens.db` so you can develop and test immediately.
-
-Run unit tests:
+Run tests:
 
 ```bash
-python -m unittest discover -s tests
+python -m unittest discover -s tests -v
 ```
 
-## Deploying with Render PostgreSQL + Streamlit
+## Deploying to Streamlit Community Cloud + Render PostgreSQL
 
-You have two easy ways to make CryptoLens accessible via a public link:
-
-### Option A: Render PostgreSQL + Streamlit Community Cloud (Recommended Free Setup)
-
-1. Push this repository (`cryptolens-streamlit`) to GitHub.
-2. **Create the Database on Render:**
-   - Go to [Render Dashboard](https://dashboard.render.com/) -> **New +** -> **PostgreSQL** (Free plan).
-   - After creation, copy the **External Database URL** (starts with `postgresql://...`).
-3. **Deploy the App on Streamlit Community Cloud:**
-   - Go to [share.streamlit.io](https://share.streamlit.io/) -> **New app** -> select your GitHub repo and `app.py`.
-   - Open **Advanced settings -> Secrets** and add:
-     ```toml
-     DATABASE_URL = "postgresql://USER:PASSWORD@HOST.oregon-postgres.render.com/DBNAME?sslmode=require"
-     ```
-   - Click **Deploy**.
-
-### Option B: Deploy Both Database & Streamlit App on Render (`render.yaml`)
-
-1. Push this repository to GitHub.
-2. In Render Dashboard, choose **New + -> Blueprint** and select your repo.
-3. Render reads `render.yaml` and automatically provisions both `cryptolens-db` (PostgreSQL) and `cryptolens-streamlit` (Web Service) with `DATABASE_URL` wired automatically.
+1. Create a free PostgreSQL database on [Render](https://dashboard.render.com/) and copy the **External Database URL**.
+2. Push this repository to GitHub (`git push -u origin main`).
+3. Deploy `app.py` on [Streamlit Community Cloud](https://share.streamlit.io/) and add to **Advanced settings -> Secrets**:
+   ```toml
+   DATABASE_URL = "postgresql://USER:PASSWORD@HOST.oregon-postgres.render.com/DBNAME?sslmode=require"
+   ADMIN_EMAILS = "your_email@example.com"
+   ```
+   Optional Secrets in `.env.example`: `COINGECKO_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`.

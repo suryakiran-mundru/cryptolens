@@ -16,23 +16,110 @@ from src.config import COINS, FETCH_LOOKBACK_DAYS, STALE_DATA_HOURS
 
 DEFAULT_SQLITE_PATH = Path(__file__).resolve().parent.parent / "data" / "cryptolens.db"
 
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS daily_market_data (
-    product_id TEXT NOT NULL,
-    coin_symbol TEXT NOT NULL,
-    trade_date TEXT NOT NULL,
-    open_usd DOUBLE PRECISION NOT NULL,
-    high_usd DOUBLE PRECISION NOT NULL,
-    low_usd DOUBLE PRECISION NOT NULL,
-    close_usd DOUBLE PRECISION NOT NULL,
-    volume_units DOUBLE PRECISION NOT NULL,
-    source TEXT NOT NULL,
-    fetched_at TEXT NOT NULL,
-    PRIMARY KEY (product_id, trade_date)
-)
-"""
+SCHEMA_STATEMENTS = [
+    """
+    CREATE TABLE IF NOT EXISTS daily_market_data (
+        product_id TEXT NOT NULL,
+        coin_symbol TEXT NOT NULL,
+        trade_date TEXT NOT NULL,
+        open_usd DOUBLE PRECISION NOT NULL,
+        high_usd DOUBLE PRECISION NOT NULL,
+        low_usd DOUBLE PRECISION NOT NULL,
+        close_usd DOUBLE PRECISION NOT NULL,
+        volume_units DOUBLE PRECISION NOT NULL,
+        source TEXT NOT NULL,
+        fetched_at TEXT NOT NULL,
+        PRIMARY KEY (product_id, trade_date)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        user_id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        full_name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT,
+        role TEXT NOT NULL DEFAULT 'user',
+        is_verified INTEGER NOT NULL DEFAULT 0,
+        auth_provider TEXT NOT NULL DEFAULT 'local',
+        totp_secret TEXT,
+        two_factor_enabled INTEGER NOT NULL DEFAULT 0,
+        verification_code TEXT,
+        verification_expires_at TEXT,
+        reset_code TEXT,
+        reset_expires_at TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_sessions (
+        session_token TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS portfolios (
+        portfolio_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS portfolio_holdings (
+        holding_id TEXT PRIMARY KEY,
+        portfolio_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        coin_id TEXT NOT NULL,
+        coin_symbol TEXT NOT NULL,
+        coin_name TEXT NOT NULL,
+        quantity DOUBLE PRECISION NOT NULL,
+        buy_price_usd DOUBLE PRECISION NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        purchased_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS watchlist_items (
+        user_id TEXT NOT NULL,
+        coin_id TEXT NOT NULL,
+        coin_symbol TEXT NOT NULL,
+        coin_name TEXT NOT NULL,
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, coin_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS price_alerts (
+        alert_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        coin_id TEXT NOT NULL,
+        coin_symbol TEXT NOT NULL,
+        coin_name TEXT NOT NULL,
+        condition TEXT NOT NULL,
+        target_price_usd DOUBLE PRECISION NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        triggered_at TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS recently_viewed (
+        user_id TEXT NOT NULL,
+        coin_id TEXT NOT NULL,
+        coin_symbol TEXT NOT NULL,
+        coin_name TEXT NOT NULL,
+        viewed_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, coin_id)
+    )
+    """,
+]
 
-UPSERT_SQL_TEMPLATE = """
+UPSERT_CANDLES_SQL = """
 INSERT INTO daily_market_data (
     product_id,
     coin_symbol,
@@ -72,23 +159,28 @@ def normalize_postgres_url(raw_url: str) -> str:
     return url
 
 
-def resolve_database_url(explicit_url: str | None = None) -> str | None:
-    """Resolve DATABASE_URL from explicit argument, environment, or Streamlit secrets."""
-    if explicit_url:
-        return explicit_url.strip()
-    env_url = os.getenv("DATABASE_URL")
-    if env_url and env_url.strip():
-        return env_url.strip()
+def resolve_secret(key: str, default: str | None = None) -> str | None:
+    """Resolve configuration from environment variables or Streamlit secrets."""
+    env_val = os.getenv(key)
+    if env_val and env_val.strip():
+        return env_val.strip()
     try:
         import streamlit as st
 
-        if "DATABASE_URL" in st.secrets:
-            val = str(st.secrets["DATABASE_URL"]).strip()
+        if key in st.secrets:
+            val = str(st.secrets[key]).strip()
             if val:
                 return val
     except Exception:
         pass
-    return None
+    return default
+
+
+def resolve_database_url(explicit_url: str | None = None) -> str | None:
+    """Resolve DATABASE_URL from explicit argument, environment, or Streamlit secrets."""
+    if explicit_url:
+        return explicit_url.strip()
+    return resolve_secret("DATABASE_URL")
 
 
 class MarketRepository:
@@ -106,6 +198,7 @@ class MarketRepository:
         self.backend_label = (
             "Render PostgreSQL" if self.is_postgres else "Local SQLite (dev fallback)"
         )
+        self.ph = "%s" if self.is_postgres else "?"
 
     def _connect(self):
         if self.is_postgres:
@@ -128,19 +221,51 @@ class MarketRepository:
         finally:
             conn.close()
 
-    def init_schema(self) -> None:
-        """Create the daily_market_data table if it does not exist."""
+    def format_sql(self, sql: str) -> str:
+        """Replace `{p}` placeholders with backend-specific parameter markers."""
+        return sql.replace("{p}", self.ph)
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        formatted = self.format_sql(sql)
         with self._session() as conn:
             cur = conn.cursor()
-            cur.execute(SCHEMA_SQL)
+            cur.execute(formatted, params)
+            conn.commit()
+
+    def query_one(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        formatted = self.format_sql(sql)
+        with self._session() as conn:
+            cur = conn.cursor()
+            cur.execute(formatted, params)
+            row = cur.fetchone()
+            if row is None:
+                return None
+            cols = [desc[0] for desc in cur.description]
+        return dict(zip(cols, row))
+
+    def query_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        formatted = self.format_sql(sql)
+        with self._session() as conn:
+            cur = conn.cursor()
+            cur.execute(formatted, params)
+            rows = cur.fetchall()
+            cols = [desc[0] for desc in cur.description]
+        return [dict(zip(cols, row)) for row in rows]
+
+    def init_schema(self) -> None:
+        """Create all required CryptoLens tables if they do not exist."""
+        with self._session() as conn:
+            cur = conn.cursor()
+            for stmt in SCHEMA_STATEMENTS:
+                cur.execute(stmt)
             conn.commit()
 
     def upsert_candles(self, records: list[dict[str, Any]]) -> int:
         """Insert or update historical daily candles idempotently."""
         if not records:
             return 0
-        placeholders = ", ".join(["%s"] * 10) if self.is_postgres else ", ".join(["?"] * 10)
-        sql = UPSERT_SQL_TEMPLATE.format(placeholders=placeholders)
+        placeholders = ", ".join([self.ph] * 10)
+        sql = UPSERT_CANDLES_SQL.format(placeholders=placeholders)
         rows = [
             (
                 r["product_id"],
@@ -167,7 +292,6 @@ class MarketRepository:
         self, product_id: str, limit_days: int = FETCH_LOOKBACK_DAYS
     ) -> pd.DataFrame:
         """Return stored historical candles sorted chronologically by trade_date."""
-        ph = "%s" if self.is_postgres else "?"
         sql = f"""
             SELECT
                 product_id,
@@ -181,9 +305,9 @@ class MarketRepository:
                 source,
                 fetched_at
             FROM daily_market_data
-            WHERE product_id = {ph}
+            WHERE product_id = {self.ph}
             ORDER BY trade_date DESC
-            LIMIT {ph}
+            LIMIT {self.ph}
         """
         with self._session() as conn:
             cur = conn.cursor()
@@ -201,11 +325,10 @@ class MarketRepository:
 
     def get_sync_status(self, product_id: str) -> dict[str, Any]:
         """Return latest trade_date, fetched_at timestamp, and row count for a coin."""
-        ph = "%s" if self.is_postgres else "?"
         sql = f"""
             SELECT MAX(trade_date), MAX(fetched_at), COUNT(*)
             FROM daily_market_data
-            WHERE product_id = {ph}
+            WHERE product_id = {self.ph}
         """
         with self._session() as conn:
             cur = conn.cursor()
@@ -234,11 +357,7 @@ class MarketRepository:
     def sync_all_coins(
         self, force: bool = False
     ) -> tuple[dict[str, dict[str, Any]], list[str]]:
-        """Sync BTC, ETH, and SOL from Coinbase Exchange into the database.
-
-        Returns (per_coin_status, warnings). If live sync fails for a coin that
-        already has stored rows in the database, keeps stored rows and emits a warning.
-        """
+        """Sync BTC, ETH, and SOL from Coinbase Exchange into the database."""
         self.init_schema()
         results: dict[str, dict[str, Any]] = {}
         warnings: list[str] = []

@@ -1,4 +1,4 @@
-"""High-clarity Plotly figures and HTML card helpers for CryptoLens."""
+"""High-clarity, mobile-friendly Plotly figures and HTML card helpers for CryptoLens."""
 
 from __future__ import annotations
 
@@ -27,10 +27,7 @@ def render_kpi_card_html(
     badge_tone: str,
     subtitle: str,
 ) -> str:
-    """Render a clean, unambiguous KPI card without misleading default arrows.
-
-    badge_tone: 'pos' | 'neg' | 'neutral'
-    """
+    """Render a clean, unambiguous KPI card for the responsive 4-col / 2x2 mobile grid."""
     tone_class = {
         "pos": "cl-badge-pos",
         "neg": "cl-badge-neg",
@@ -44,6 +41,53 @@ def render_kpi_card_html(
         f'<div class="cl-kpi-badge {tone_class}">{html.escape(badge_text)}</div>'
         f'<div class="cl-kpi-sub">{html.escape(subtitle)}</div>'
         "</div>"
+    )
+
+
+def render_kpi_grid_html(cards: list[dict[str, str]]) -> str:
+    """Render a list of KPI card specs inside a single responsive CSS grid."""
+    inner = "".join(
+        render_kpi_card_html(
+            title=c["title"],
+            value=c["value"],
+            badge_text=c["badge_text"],
+            badge_tone=c["badge_tone"],
+            subtitle=c["subtitle"],
+        )
+        for c in cards
+    )
+    return f'<div class="cl-kpi-grid">{inner}</div>'
+
+
+def render_comparison_cards_html(
+    coin_a_data: dict[str, str],
+    coin_b_data: dict[str, str],
+    period_days: int,
+) -> str:
+    """Render mobile-friendly side-by-side coin comparison cards (no horizontal scroll)."""
+
+    def _card(data: dict[str, str], accent: str) -> str:
+        tone = "cl-badge-pos" if data["is_up"] else "cl-badge-neg"
+        return (
+            f'<div class="cl-cmp-card" style="border-top: 3px solid {accent};">'
+            f'<div class="cl-cmp-head">'
+            f'<span class="cl-cmp-name">{html.escape(data["name"])}</span>'
+            f'<span class="cl-kpi-badge {tone}">{html.escape(data["change_pct"])}</span>'
+            f"</div>"
+            '<div class="cl-cmp-rows">'
+            f'<div><span>Close (USD)</span><strong>{html.escape(data["close_usd"])}</strong></div>'
+            f'<div><span>7-Day MA</span><strong>{html.escape(data["ma_7d_usd"])}</strong></div>'
+            f'<div><span>{period_days}D Volatility</span><strong>{html.escape(data["volatility"])}</strong></div>'
+            f'<div><span>Latest Volume</span><strong>{html.escape(data["volume_units"])}</strong></div>'
+            "</div>"
+            "</div>"
+        )
+
+    return (
+        '<div class="cl-cmp-grid">'
+        + _card(coin_a_data, "#4f46e5")
+        + _card(coin_b_data, "#0891b2")
+        + "</div>"
     )
 
 
@@ -90,18 +134,19 @@ def build_price_ma_figure(window_df: pd.DataFrame, coin_meta: dict) -> go.Figure
     pad = (y_high - y_low) * 0.12 or y_high * 0.05
 
     fig.update_layout(
-        margin=dict(l=8, r=8, t=44, b=8),
-        height=330,
+        margin=dict(l=4, r=4, t=42, b=4),
+        height=300,
         hovermode="x unified",
+        dragmode=False,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         legend=dict(
             orientation="h",
             yanchor="bottom",
-            y=1.03,
+            y=1.02,
             xanchor="left",
             x=0,
-            font=dict(size=12),
+            font=dict(size=11),
         ),
         yaxis=dict(
             title="Price (USD)",
@@ -109,10 +154,14 @@ def build_price_ma_figure(window_df: pd.DataFrame, coin_meta: dict) -> go.Figure
             range=[max(0.0, y_low - pad), y_high + pad],
             gridcolor="rgba(148, 163, 184, 0.20)",
             zeroline=False,
+            fixedrange=True,
+            tickfont=dict(size=11),
         ),
         xaxis=dict(
             title="",
             showgrid=False,
+            fixedrange=True,
+            tickfont=dict(size=11),
         ),
     )
     return fig
@@ -139,7 +188,6 @@ def build_volume_figure(
         )
     )
 
-    # Plot period average as a clean dashed legend trace (never overlaps bars!)
     fig.add_trace(
         go.Scatter(
             x=[window_df["trade_date"].iloc[0], window_df["trade_date"].iloc[-1]],
@@ -152,28 +200,33 @@ def build_volume_figure(
     )
 
     fig.update_layout(
-        margin=dict(l=8, r=8, t=44, b=8),
-        height=330,
+        margin=dict(l=4, r=4, t=42, b=4),
+        height=300,
         hovermode="x unified",
+        dragmode=False,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         legend=dict(
             orientation="h",
             yanchor="bottom",
-            y=1.03,
+            y=1.02,
             xanchor="left",
             x=0,
-            font=dict(size=12),
+            font=dict(size=11),
         ),
         yaxis=dict(
             title=f"Volume ({symbol})",
             gridcolor="rgba(148, 163, 184, 0.20)",
             zeroline=True,
             zerolinecolor="rgba(148, 163, 184, 0.25)",
+            fixedrange=True,
+            tickfont=dict(size=11),
         ),
         xaxis=dict(
             title="",
             showgrid=False,
+            fixedrange=True,
+            tickfont=dict(size=11),
         ),
     )
     return fig
@@ -217,28 +270,33 @@ def build_comparison_figure(
 
     fig.add_hline(y=0, line_dash="dot", line_color="rgba(100, 116, 139, 0.65)")
     fig.update_layout(
-        margin=dict(l=8, r=8, t=44, b=8),
-        height=350,
+        margin=dict(l=4, r=4, t=42, b=4),
+        height=320,
         hovermode="x unified",
+        dragmode=False,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         legend=dict(
             orientation="h",
             yanchor="bottom",
-            y=1.03,
+            y=1.02,
             xanchor="left",
             x=0,
-            font=dict(size=12),
+            font=dict(size=11),
         ),
         yaxis=dict(
             title="% Change from Start Date",
             ticksuffix="%",
             gridcolor="rgba(148, 163, 184, 0.20)",
             zeroline=False,
+            fixedrange=True,
+            tickfont=dict(size=11),
         ),
         xaxis=dict(
             title="",
             showgrid=False,
+            fixedrange=True,
+            tickfont=dict(size=11),
         ),
     )
     return fig
