@@ -1,90 +1,227 @@
-"""Analytics calculations for CryptoLens."""
+"""Vectorized Pandas & NumPy market analytics calculations for CryptoLens."""
 
 from __future__ import annotations
 
 from datetime import date, timedelta
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 
-def prepare_period_dataframe(df: pd.DataFrame, period_days: int) -> pd.DataFrame:
-    """Compute 7-day moving average and daily returns on full history, then slice window."""
-    if df.empty or len(df) < 2:
-        raise ValueError("Not enough historical rows to compute market metrics.")
+def _prepare_sorted_history(df: pd.DataFrame) -> pd.DataFrame:
+    """Validate, sort chronologically, and deduplicate daily history."""
+    if df is None or df.empty or len(df) < 2:
+        raise ValueError("Not enough historical data points to calculate market metrics.")
 
     work = df.copy()
     work["trade_date"] = pd.to_datetime(work["trade_date"]).dt.date
-    work = work.sort_values("trade_date", ascending=True).reset_index(drop=True)
+    work["close_usd"] = pd.to_numeric(work["close_usd"], errors="coerce")
+    if "volume_usd" not in work.columns and "volume_units" in work.columns:
+        work["volume_usd"] = (
+            pd.to_numeric(work["volume_units"], errors="coerce") * work["close_usd"]
+        )
+    work["volume_usd"] = pd.to_numeric(work["volume_usd"], errors="coerce").fillna(0.0)
+    work = work.dropna(subset=["trade_date", "close_usd"])
+    work = work[work["close_usd"] > 0]
+    work = (
+        work.sort_values("trade_date", ascending=True)
+        .drop_duplicates(subset=["trade_date"], keep="last")
+        .reset_index(drop=True)
+    )
+    if len(work) < 2:
+        raise ValueError("Not enough valid historical prices to calculate market metrics.")
+    return work
 
-    # Compute 7-day moving average before slicing so Day 1 of the window uses prior 6 days
-    work["ma_7d"] = work["close_usd"].rolling(window=7, min_periods=1).mean()
-    work["daily_return_pct"] = work["close_usd"].pct_change() * 100.0
 
+def slice_window(df: pd.DataFrame, period_days: int) -> pd.DataFrame:
+    """Slice historical DataFrame to the requested 7-day or 30-day window."""
+    work = _prepare_sorted_history(df)
     latest_date: date = work["trade_date"].iloc[-1]
     cutoff = latest_date - timedelta(days=period_days)
     sliced = work[work["trade_date"] >= cutoff].copy()
     if len(sliced) < 2:
         sliced = work.tail(min(len(work), period_days + 1)).copy()
+    return sliced.reset_index(drop=True)
 
-    sliced = sliced.reset_index(drop=True)
-    start_close = float(sliced["close_usd"].iloc[0])
-    sliced["pct_from_start"] = (
-        ((sliced["close_usd"] - start_close) / start_close) * 100.0
-        if start_close > 0
+
+def compute_price_analysis(df: pd.DataFrame, period_days: int) -> dict[str, Any]:
+    """Calculate starting price, current price, high, low, and percentage change."""
+    window = slice_window(df, period_days)
+    prices = window["close_usd"].to_numpy(dtype=float)
+
+    starting_price = float(prices[0])
+    current_price = float(prices[-1])
+    highest_price = float(np.max(prices))
+    lowest_price = float(np.min(prices))
+    price_change_usd = current_price - starting_price
+    percentage_change = (
+        ((current_price - starting_price) / starting_price) * 100.0
+        if starting_price > 0
         else 0.0
     )
-    return sliced
 
-
-def summarize_coin_metrics(window_df: pd.DataFrame, coin_symbol: str) -> dict[str, Any]:
-    """Summarize key metrics for a single coin over the selected period."""
-    if window_df.empty or len(window_df) < 2:
-        raise ValueError("Not enough rows in window to summarize metrics.")
-
-    first = window_df.iloc[0]
-    latest = window_df.iloc[-1]
-
-    start_close = float(first["close_usd"])
-    latest_close = float(latest["close_usd"])
-    change_usd = latest_close - start_close
-    change_pct = ((change_usd / start_close) * 100.0) if start_close > 0 else 0.0
-
-    returns = window_df["daily_return_pct"].dropna()
-    volatility_pct = float(returns.std(ddof=1)) if len(returns) > 1 else 0.0
+    window["pct_from_start"] = ((prices - starting_price) / starting_price) * 100.0
 
     return {
-        "coin_symbol": coin_symbol,
-        "start_date": first["trade_date"],
-        "end_date": latest["trade_date"],
-        "latest_close_usd": latest_close,
-        "latest_ma_7d_usd": float(latest["ma_7d"]),
-        "period_change_usd": change_usd,
-        "period_change_pct": change_pct,
-        "period_high_usd": float(window_df["high_usd"].max()),
-        "period_low_usd": float(window_df["low_usd"].min()),
-        "latest_volume_units": float(latest["volume_units"]),
-        "avg_volume_units": float(window_df["volume_units"].mean()),
-        "volatility_pct": volatility_pct,
-        "source": str(latest["source"]),
-        "fetched_at": str(latest["fetched_at"]),
+        "period_days": period_days,
+        "start_date": window["trade_date"].iloc[0],
+        "end_date": window["trade_date"].iloc[-1],
+        "starting_price": starting_price,
+        "current_price": current_price,
+        "highest_price": highest_price,
+        "lowest_price": lowest_price,
+        "price_change_usd": price_change_usd,
+        "percentage_change": float(percentage_change),
+        "series_df": window,
     }
 
 
-def build_comparison_dataframe(
+def classify_volatility(volatility_pct: float) -> dict[str, str]:
+    """Return beginner-friendly volatility classification and plain-English explanation."""
+    if volatility_pct < 2.0:
+        return {
+            "level": "Low Volatility",
+            "tone": "pos",
+            "explanation": "Historical prices experienced relatively smaller fluctuations.",
+        }
+    if volatility_pct < 4.5:
+        return {
+            "level": "Moderate Volatility",
+            "tone": "neutral",
+            "explanation": "Historical prices experienced typical day-to-day cryptocurrency fluctuations.",
+        }
+    return {
+        "level": "High Volatility",
+        "tone": "neg",
+        "explanation": "Historical prices experienced relatively larger fluctuations.",
+    }
+
+
+def compute_volatility_analysis(df: pd.DataFrame, period_days: int) -> dict[str, Any]:
+    """Calculate daily returns, historical volatility (std dev), and price fluctuation series."""
+    window = slice_window(df, period_days)
+    prices = window["close_usd"].to_numpy(dtype=float)
+
+    # Daily percentage returns: ((P_t - P_{t-1}) / P_{t-1}) * 100
+    daily_returns = np.empty_like(prices)
+    daily_returns[0] = np.nan
+    daily_returns[1:] = ((prices[1:] - prices[:-1]) / prices[:-1]) * 100.0
+
+    valid_returns = daily_returns[~np.isnan(daily_returns)]
+    volatility_pct = float(np.std(valid_returns, ddof=1)) if len(valid_returns) > 1 else 0.0
+    max_gain_day = float(np.max(valid_returns)) if len(valid_returns) > 0 else 0.0
+    max_drop_day = float(np.min(valid_returns)) if len(valid_returns) > 0 else 0.0
+
+    # Price fluctuation: absolute daily move (%) and deviation from period mean price (%)
+    mean_price = float(np.mean(prices))
+    fluctuation_from_mean_pct = ((prices - mean_price) / mean_price) * 100.0
+
+    window["daily_return_pct"] = daily_returns
+    window["abs_daily_return_pct"] = np.abs(daily_returns)
+    window["fluctuation_from_mean_pct"] = fluctuation_from_mean_pct
+
+    rating = classify_volatility(volatility_pct)
+
+    return {
+        "period_days": period_days,
+        "start_date": window["trade_date"].iloc[0],
+        "end_date": window["trade_date"].iloc[-1],
+        "volatility_pct": volatility_pct,
+        "max_gain_day_pct": max_gain_day,
+        "max_drop_day_pct": max_drop_day,
+        "mean_price_usd": mean_price,
+        "level": rating["level"],
+        "tone": rating["tone"],
+        "explanation": rating["explanation"],
+        "series_df": window,
+    }
+
+
+def compute_volume_analysis(df: pd.DataFrame, period_days: int) -> dict[str, Any]:
+    """Calculate daily volume, period average, previous 7-day average, and Volume Ratio."""
+    full_sorted = _prepare_sorted_history(df)
+    window = slice_window(full_sorted, period_days)
+
+    # Display exactly period_days bars when period_days+1 points were fetched for returns
+    if len(window) > period_days:
+        vol_df = window.iloc[-period_days:].copy().reset_index(drop=True)
+    else:
+        vol_df = window.copy().reset_index(drop=True)
+
+    volumes = vol_df["volume_usd"].to_numpy(dtype=float)
+    current_volume = float(volumes[-1])
+    average_volume = float(np.mean(volumes)) if len(volumes) > 0 else 0.0
+
+    # Previous 7-day average: the 7 days immediately preceding the current day
+    all_vols = full_sorted["volume_usd"].to_numpy(dtype=float)
+    if len(all_vols) >= 8:
+        prev_7_slice = all_vols[-8:-1]
+    elif len(all_vols) >= 2:
+        prev_7_slice = all_vols[:-1]
+    else:
+        prev_7_slice = all_vols
+    previous_7d_avg = float(np.mean(prev_7_slice)) if len(prev_7_slice) > 0 else 0.0
+
+    volume_ratio = (current_volume / average_volume) if average_volume > 0 else 0.0
+    vs_period_avg_pct = (
+        ((current_volume - average_volume) / average_volume) * 100.0
+        if average_volume > 0
+        else 0.0
+    )
+    vs_prev_7d_pct = (
+        ((current_volume - previous_7d_avg) / previous_7d_avg) * 100.0
+        if previous_7d_avg > 0
+        else 0.0
+    )
+
+    if volume_ratio >= 1.25:
+        ratio_explanation = (
+            f"Volume Ratio is {volume_ratio:.2f}x — current trading activity is notably above "
+            f"the {period_days}-day average ({vs_period_avg_pct:+.1f}%), showing stronger market participation."
+        )
+    elif volume_ratio >= 0.85:
+        ratio_explanation = (
+            f"Volume Ratio is {volume_ratio:.2f}x — current trading activity is close to "
+            f"the {period_days}-day average ({vs_period_avg_pct:+.1f}%)."
+        )
+    else:
+        ratio_explanation = (
+            f"Volume Ratio is {volume_ratio:.2f}x — current trading activity is below "
+            f"the {period_days}-day average ({vs_period_avg_pct:+.1f}%), indicating quieter trading."
+        )
+
+    vol_df["above_avg"] = vol_df["volume_usd"] >= average_volume
+
+    return {
+        "period_days": period_days,
+        "start_date": vol_df["trade_date"].iloc[0],
+        "end_date": vol_df["trade_date"].iloc[-1],
+        "current_volume": current_volume,
+        "average_volume": average_volume,
+        "previous_7d_avg": previous_7d_avg,
+        "volume_ratio": float(volume_ratio),
+        "vs_period_avg_pct": float(vs_period_avg_pct),
+        "vs_prev_7d_pct": float(vs_prev_7d_pct),
+        "explanation": ratio_explanation,
+        "series_df": vol_df,
+    }
+
+
+def compute_coin_comparison(
     df_a: pd.DataFrame,
     df_b: pd.DataFrame,
     symbol_a: str,
     symbol_b: str,
     period_days: int,
-) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Align two coins on shared dates and normalize both to 0.00% on the start date."""
-    win_a = prepare_period_dataframe(df_a, period_days)
-    win_b = prepare_period_dataframe(df_b, period_days)
+) -> dict[str, Any]:
+    """Normalize two coins to 0.00% on the exact same starting date and compare % returns."""
+    win_a = slice_window(df_a, period_days)
+    win_b = slice_window(df_b, period_days)
 
     merged = pd.merge(
-        win_a[["trade_date", "close_usd", "ma_7d", "volume_units"]],
-        win_b[["trade_date", "close_usd", "ma_7d", "volume_units"]],
+        win_a[["trade_date", "close_usd"]],
+        win_b[["trade_date", "close_usd"]],
         on="trade_date",
         how="inner",
         suffixes=("_a", "_b"),
@@ -96,58 +233,62 @@ def build_comparison_dataframe(
         )
 
     merged = merged.reset_index(drop=True)
-    base_a = float(merged["close_usd_a"].iloc[0])
-    base_b = float(merged["close_usd_b"].iloc[0])
+    prices_a = merged["close_usd_a"].to_numpy(dtype=float)
+    prices_b = merged["close_usd_b"].to_numpy(dtype=float)
 
-    merged["pct_a"] = ((merged["close_usd_a"] - base_a) / base_a) * 100.0
-    merged["pct_b"] = ((merged["close_usd_b"] - base_b) / base_b) * 100.0
+    start_a = float(prices_a[0])
+    start_b = float(prices_b[0])
+    curr_a = float(prices_a[-1])
+    curr_b = float(prices_b[-1])
 
-    last = merged.iloc[-1]
-    summary = {
+    merged["pct_a"] = ((prices_a - start_a) / start_a) * 100.0
+    merged["pct_b"] = ((prices_b - start_b) / start_b) * 100.0
+
+    pct_change_a = float(merged["pct_a"].iloc[-1])
+    pct_change_b = float(merged["pct_b"].iloc[-1])
+    spread_pp = pct_change_a - pct_change_b
+
+    return {
         "symbol_a": symbol_a,
         "symbol_b": symbol_b,
+        "period_days": period_days,
         "start_date": merged["trade_date"].iloc[0],
-        "end_date": last["trade_date"],
-        "final_pct_a": float(last["pct_a"]),
-        "final_pct_b": float(last["pct_b"]),
-        "spread_pp": float(last["pct_a"] - last["pct_b"]),
-    }
-    return merged, summary
-
-
-def inspect_date_row(window_df: pd.DataFrame, target_date: date) -> dict[str, Any] | None:
-    """Return market details for a specific selected date within the window."""
-    matches = window_df[window_df["trade_date"] == target_date]
-    if matches.empty:
-        return None
-    row = matches.iloc[0]
-    daily_ret = row["daily_return_pct"]
-    return {
-        "trade_date": row["trade_date"],
-        "open_usd": float(row["open_usd"]),
-        "high_usd": float(row["high_usd"]),
-        "low_usd": float(row["low_usd"]),
-        "close_usd": float(row["close_usd"]),
-        "ma_7d": float(row["ma_7d"]),
-        "volume_units": float(row["volume_units"]),
-        "daily_return_pct": None if pd.isna(daily_ret) else float(daily_ret),
-        "pct_from_start": float(row["pct_from_start"]),
-        "source": str(row["source"]),
-        "fetched_at": str(row["fetched_at"]),
+        "end_date": merged["trade_date"].iloc[-1],
+        "starting_price_a": start_a,
+        "current_price_a": curr_a,
+        "pct_change_a": pct_change_a,
+        "starting_price_b": start_b,
+        "current_price_b": curr_b,
+        "pct_change_b": pct_change_b,
+        "spread_pp": float(spread_pp),
+        "winner_symbol": symbol_a if spread_pp >= 0 else symbol_b,
+        "merged_df": merged,
     }
 
 
-def format_usd(value: float) -> str:
-    """Format USD currency cleanly for both high-price and sub-$100 assets."""
-    if abs(value) < 1:
-        return f"${value:,.4f}"
-    return f"${value:,.2f}"
+def format_usd(value: float | None) -> str:
+    """Format USD currency cleanly for high-price and sub-dollar coins."""
+    if value is None or pd.isna(value):
+        return "N/A"
+    v = float(value)
+    if abs(v) < 0.01 and v != 0:
+        return f"${v:,.5f}"
+    if abs(v) < 1 and v != 0:
+        return f"${v:,.4f}"
+    return f"${v:,.2f}"
 
 
-def format_units(value: float, symbol: str) -> str:
-    """Format trading volume explicitly labeled in units of the selected coin."""
-    if value >= 1_000_000:
-        return f"{value / 1_000_000:,.2f}M {symbol}"
-    if value >= 1_000:
-        return f"{value:,.0f} {symbol}"
-    return f"{value:,.2f} {symbol}"
+def format_compact_usd(value: float | None) -> str:
+    """Format large USD market caps and trading volumes concisely."""
+    if value is None or pd.isna(value):
+        return "N/A"
+    v = float(value)
+    if abs(v) >= 1_000_000_000_000:
+        return f"${v / 1_000_000_000_000:,.2f}T"
+    if abs(v) >= 1_000_000_000:
+        return f"${v / 1_000_000_000:,.2f}B"
+    if abs(v) >= 1_000_000:
+        return f"${v / 1_000_000:,.2f}M"
+    if abs(v) >= 1_000:
+        return f"${v:,.0f}"
+    return f"${v:,.2f}"

@@ -1,193 +1,212 @@
-"""Unit tests for CryptoLens Coinbase parser, database persistence, and analytics."""
+"""Comprehensive unit & integration tests for redesigned CryptoLens."""
 
 from __future__ import annotations
 
+import math
 import tempfile
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+import requests
 
 from src.analytics import (
-    build_comparison_dataframe,
-    format_units,
-    inspect_date_row,
-    prepare_period_dataframe,
-    summarize_coin_metrics,
+    compute_coin_comparison,
+    compute_price_analysis,
+    compute_volatility_analysis,
+    compute_volume_analysis,
+    format_compact_usd,
+    format_usd,
 )
 from src.coinbase_client import CoinbaseAPIError, parse_coinbase_candles
-from src.config import COINS
 from src.database import MarketRepository, normalize_postgres_url
+from src.market_api import MarketAPIError, fetch_coin_history, fetch_market_overview
 from src.ui_charts import (
-    build_comparison_figure,
-    build_price_ma_figure,
-    build_volume_figure,
-    format_sync_timestamp,
-    render_kpi_card_html,
+    build_comparison_chart,
+    build_daily_returns_chart,
+    build_fluctuation_chart,
+    build_price_chart,
+    build_volume_chart,
+    render_comparison_cards_html,
+    render_kpi_grid_html,
 )
 
 
-class CryptoLensTests(unittest.TestCase):
-    def _make_raw_candles(self, days: int = 35, start_price: float = 100.0):
-        base_dt = datetime(2026, 10, 1, tzinfo=timezone.utc)
-        rows = []
-        for i in range(days):
-            ts = int((base_dt + timedelta(days=i)).timestamp())
-            close_p = start_price + i * 2.0
-            open_p = close_p - 1.0
-            low_p = open_p - 1.5
-            high_p = close_p + 1.5
-            vol = 1000.0 + i * 10.0
-            rows.append([ts, low_p, high_p, open_p, close_p, vol])
-        return rows
+def _make_history_df(days: int = 38, start_price: float = 100.0, base_vol: float = 1_000_000.0) -> pd.DataFrame:
+    base_dt = datetime(2026, 11, 1, tzinfo=timezone.utc).date()
+    rows = []
+    for i in range(days):
+        # Alternating mild waves so daily returns & volatility are non-zero
+        price = start_price * (1.0 + 0.01 * i + (0.02 if i % 2 == 0 else -0.01))
+        vol = base_vol * (1.5 if i == days - 1 else 1.0)
+        rows.append(
+            {
+                "trade_date": base_dt + timedelta(days=i),
+                "close_usd": round(price, 4),
+                "volume_usd": round(vol, 2),
+            }
+        )
+    return pd.DataFrame(rows)
 
-    def test_parse_coinbase_candles_sorts_and_deduplicates(self):
-        raw = self._make_raw_candles(days=5)
-        # Reverse order + duplicate day with updated close
-        raw_shuffled = list(reversed(raw))
-        raw_shuffled.append([raw[0][0], 95.0, 105.0, 98.0, 101.0, 1234.0])
 
-        parsed = parse_coinbase_candles(raw_shuffled, product_id="BTC-USD", coin_symbol="BTC")
-        self.assertEqual(len(parsed), 5)
-        self.assertEqual(parsed[0]["trade_date"], "2026-10-01")
-        self.assertEqual(parsed[-1]["trade_date"], "2026-10-05")
-        self.assertEqual(parsed[0]["source"], "Coinbase Exchange")
+class CryptoLensRedesignedTests(unittest.TestCase):
+    def test_price_analysis_7d_and_30d(self):
+        df = _make_history_df(days=38, start_price=200.0)
+        res7 = compute_price_analysis(df, 7)
+        res30 = compute_price_analysis(df, 30)
 
-    def test_parse_coinbase_candles_rejects_empty(self):
-        with self.assertRaises(CoinbaseAPIError):
-            parse_coinbase_candles([], product_id="BTC-USD", coin_symbol="BTC")
+        self.assertEqual(len(res7["series_df"]), 8)
+        self.assertEqual(len(res30["series_df"]), 31)
+        expected_pct_7 = (
+            (res7["current_price"] - res7["starting_price"]) / res7["starting_price"]
+        ) * 100.0
+        self.assertAlmostEqual(res7["percentage_change"], expected_pct_7, places=6)
+        self.assertGreaterEqual(res30["highest_price"], res30["current_price"])
+        self.assertLessEqual(res30["lowest_price"], res30["current_price"])
 
-    def test_sqlite_upsert_is_idempotent_and_reads_chronologically(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = Path(tmpdir) / "test.db"
-            repo = MarketRepository(database_url=None, sqlite_path=db_path)
-            repo.init_schema()
+    def test_volatility_analysis_math_and_interpretation(self):
+        # Exact known prices: 100 -> 110 (+10%), 110 -> 99 (-10%), 99 -> 108.9 (+10%)
+        base_dt = datetime(2026, 11, 1, tzinfo=timezone.utc).date()
+        df = pd.DataFrame(
+            [
+                {"trade_date": base_dt + timedelta(days=0), "close_usd": 100.0, "volume_usd": 1000.0},
+                {"trade_date": base_dt + timedelta(days=1), "close_usd": 110.0, "volume_usd": 1000.0},
+                {"trade_date": base_dt + timedelta(days=2), "close_usd": 99.0, "volume_usd": 1000.0},
+                {"trade_date": base_dt + timedelta(days=3), "close_usd": 108.9, "volume_usd": 1000.0},
+            ]
+        )
+        res = compute_volatility_analysis(df, 7)
+        # Sample std dev of [10, -10, 10]: mean = 10/3, var = ((20/3)^2 + (-40/3)^2 + (20/3)^2)/2 = 400/3
+        expected_sd = math.sqrt(400.0 / 3.0)
+        self.assertAlmostEqual(res["volatility_pct"], expected_sd, places=5)
+        self.assertEqual(res["level"], "High Volatility")
+        self.assertIn("larger fluctuations", res["explanation"])
 
-            candles = parse_coinbase_candles(
-                self._make_raw_candles(days=15, start_price=50.0),
-                product_id="SOL-USD",
-                coin_symbol="SOL",
-            )
-            count1 = repo.upsert_candles(candles)
-            count2 = repo.upsert_candles(candles)
-            self.assertEqual(count1, 15)
-            self.assertEqual(count2, 15)
+    def test_volume_analysis_ratio_and_prev_7d_avg(self):
+        df = _make_history_df(days=38, start_price=100.0, base_vol=2_000_000.0)
+        res = compute_volume_analysis(df, 30)
+        # Last day volume = 3_000_000, previous 7 days = 2_000_000 each
+        self.assertAlmostEqual(res["current_volume"], 3_000_000.0, places=2)
+        self.assertAlmostEqual(res["previous_7d_avg"], 2_000_000.0, places=2)
+        self.assertAlmostEqual(res["vs_prev_7d_pct"], 50.0, places=2)
+        expected_ratio = res["current_volume"] / res["average_volume"]
+        self.assertAlmostEqual(res["volume_ratio"], expected_ratio, places=6)
+        self.assertGreater(res["volume_ratio"], 1.4)
 
-            status = repo.get_sync_status("SOL-USD")
-            self.assertEqual(status["row_count"], 15)
+    def test_two_coin_normalized_comparison(self):
+        df_a = _make_history_df(days=35, start_price=90000.0)
+        df_b = _make_history_df(days=35, start_price=0.25)
+        # Give Coin B an extra +20% jump on final day
+        df_b.loc[df_b.index[-1], "close_usd"] = df_b["close_usd"].iloc[-1] * 1.25
 
-            df = repo.get_coin_history("SOL-USD", limit_days=30)
-            self.assertEqual(len(df), 15)
-            self.assertTrue(df["trade_date"].is_monotonic_increasing)
+        cmp_res = compute_coin_comparison(df_a, df_b, "BTC", "DOGE", 30)
+        self.assertAlmostEqual(cmp_res["merged_df"]["pct_a"].iloc[0], 0.0, places=9)
+        self.assertAlmostEqual(cmp_res["merged_df"]["pct_b"].iloc[0], 0.0, places=9)
+        self.assertEqual(cmp_res["winner_symbol"], "DOGE")
+        self.assertGreater(cmp_res["pct_change_b"], cmp_res["pct_change_a"])
 
-    def test_7_day_moving_average_and_period_metrics(self):
+    def test_coinbase_parser_and_db_persistence(self):
+        base_dt = datetime(2026, 11, 1, tzinfo=timezone.utc)
+        raw = [
+            [int((base_dt + timedelta(days=i)).timestamp()), 95.0, 105.0, 99.0, 100.0 + i, 500.0]
+            for i in range(10)
+        ]
+        parsed = parse_coinbase_candles(raw, "BTC-USD", "BTC")
+        self.assertEqual(len(parsed), 10)
+
         with tempfile.TemporaryDirectory() as tmpdir:
             repo = MarketRepository(database_url=None, sqlite_path=Path(tmpdir) / "test.db")
             repo.init_schema()
-            candles = parse_coinbase_candles(
-                self._make_raw_candles(days=40, start_price=100.0),
-                product_id="BTC-USD",
-                coin_symbol="BTC",
-            )
-            repo.upsert_candles(candles)
-            df = repo.get_coin_history("BTC-USD", limit_days=110)
+            self.assertEqual(repo.upsert_candles(parsed), 10)
+            self.assertEqual(repo.upsert_candles(parsed), 10)
+            loaded = repo.get_coin_history("BTC-USD", limit_days=30)
+            self.assertEqual(len(loaded), 10)
+            self.assertTrue(loaded["trade_date"].is_monotonic_increasing)
 
-            win_7 = prepare_period_dataframe(df, period_days=7)
-            # Last 7 days elapsed -> 8 rows (t-7 through t)
-            self.assertEqual(len(win_7), 8)
-            # Day 0 in 7-day window already has full 7-day MA because lookback was included
-            expected_ma_last = sum(win_7["close_usd"].tail(7)) / 7.0
-            self.assertAlmostEqual(win_7["ma_7d"].iloc[-1], expected_ma_last, places=6)
-
-            summary = summarize_coin_metrics(win_7, "BTC")
-            self.assertEqual(summary["coin_symbol"], "BTC")
-            self.assertGreater(summary["period_change_pct"], 0)
-            self.assertIn("BTC", format_units(summary["latest_volume_units"], "BTC"))
-
-            # Inspect individual date
-            row = inspect_date_row(win_7, win_7["trade_date"].iloc[-1])
-            self.assertIsNotNone(row)
-            self.assertEqual(row["close_usd"], summary["latest_close_usd"])
-
-    def test_two_coin_comparison_starts_at_zero(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            repo = MarketRepository(database_url=None, sqlite_path=Path(tmpdir) / "test.db")
-            repo.init_schema()
-            btc = parse_coinbase_candles(
-                self._make_raw_candles(days=20, start_price=50000.0),
-                product_id="BTC-USD",
-                coin_symbol="BTC",
-            )
-            sol = parse_coinbase_candles(
-                self._make_raw_candles(days=20, start_price=100.0),
-                product_id="SOL-USD",
-                coin_symbol="SOL",
-            )
-            repo.upsert_candles(btc)
-            repo.upsert_candles(sol)
-
-            df_btc = repo.get_coin_history("BTC-USD", limit_days=110)
-            df_sol = repo.get_coin_history("SOL-USD", limit_days=110)
-
-            merged, summary = build_comparison_dataframe(df_btc, df_sol, "BTC", "SOL", 7)
-            self.assertAlmostEqual(merged["pct_a"].iloc[0], 0.0, places=9)
-            self.assertAlmostEqual(merged["pct_b"].iloc[0], 0.0, places=9)
-            self.assertEqual(summary["start_date"], merged["trade_date"].iloc[0])
-
-    def test_normalize_postgres_url(self):
         self.assertEqual(
-            normalize_postgres_url("postgres://user:pass@dpg-123.oregon-postgres.render.com/db"),
-            "postgresql://user:pass@dpg-123.oregon-postgres.render.com/db?sslmode=require",
+            normalize_postgres_url("postgres://u:p@dpg-123.oregon-postgres.render.com/db"),
+            "postgresql://u:p@dpg-123.oregon-postgres.render.com/db?sslmode=require",
         )
 
-    def test_ui_chart_and_kpi_helpers(self):
+    def test_chart_and_html_builders(self):
+        df = _make_history_df(days=38, start_price=100.0)
+        price_res = compute_price_analysis(df, 30)
+        volat_res = compute_volatility_analysis(df, 30)
+        vol_res = compute_volume_analysis(df, 30)
+        cmp_res = compute_coin_comparison(df, df, "BTC", "ETH", 30)
+
+        self.assertEqual(len(build_price_chart(price_res["series_df"], "Bitcoin", True).data), 1)
+        self.assertEqual(len(build_daily_returns_chart(volat_res["series_df"]).data), 1)
+        self.assertEqual(len(build_fluctuation_chart(volat_res["series_df"]).data), 1)
         self.assertEqual(
-            format_sync_timestamp("2026-12-11T17:18:04"),
-            "Dec 11, 2026 · 17:18 UTC",
+            len(build_volume_chart(vol_res["series_df"], vol_res["average_volume"], vol_res["previous_7d_avg"]).data),
+            3,
         )
-        card_html = render_kpi_card_html(
-            title="7-Day Moving Average",
-            value="$46,888.67",
-            badge_text="▼ Close -0.19% (Below 7D MA)",
-            badge_tone="neg",
-            subtitle="Smoothed 7-day average",
+        self.assertEqual(len(build_comparison_chart(cmp_res["merged_df"], "Bitcoin", "Ethereum").data), 2)
+
+        html_cards = render_kpi_grid_html(
+            [{"title": "Current Price", "value": "$100.00", "badge_text": "+1.00%", "badge_tone": "pos", "subtitle": "BTC"}]
         )
-        self.assertIn("cl-badge-neg", card_html)
-        self.assertIn("$46,888.67", card_html)
+        self.assertIn("cl-kpi-card", html_cards)
+        cmp_html = render_comparison_cards_html(
+            {"label": "BTC", "start_price": "$100.00", "current_price": "$110.00", "pct_change": 10.0},
+            {"label": "ETH", "start_price": "$50.00", "current_price": "$45.00", "pct_change": -10.0},
+            30,
+        )
+        self.assertIn("cl-cmp-card", cmp_html)
+        self.assertEqual(format_usd(0.345), "$0.3450")
+        self.assertEqual(format_compact_usd(2_500_000_000), "$2.50B")
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            repo = MarketRepository(database_url=None, sqlite_path=Path(tmpdir) / "test.db")
-            repo.init_schema()
-            btc = parse_coinbase_candles(
-                self._make_raw_candles(days=20, start_price=50000.0),
-                product_id="BTC-USD",
-                coin_symbol="BTC",
-            )
-            eth = parse_coinbase_candles(
-                self._make_raw_candles(days=20, start_price=2500.0),
-                product_id="ETH-USD",
-                coin_symbol="ETH",
-            )
-            repo.upsert_candles(btc)
-            repo.upsert_candles(eth)
+    def test_api_failure_handling_and_caching_prevents_duplicate_requests(self):
+        fetch_market_overview.clear()
+        fetch_coin_history.clear()
 
-            win_btc = prepare_period_dataframe(repo.get_coin_history("BTC-USD"), 7)
-            fig_price = build_price_ma_figure(win_btc, COINS["BTC"])
-            self.assertEqual(len(fig_price.data), 2)
+        class FakeResp:
+            status_code = 200
 
-            fig_vol = build_volume_figure(win_btc, "BTC", float(win_btc["volume_units"].mean()))
-            self.assertEqual(len(fig_vol.data), 2)
-            # No overlapping inline annotations on volume chart
-            self.assertEqual(len(fig_vol.layout.annotations), 0)
+            def __init__(self, payload):
+                self._payload = payload
 
-            merged, _ = build_comparison_dataframe(
-                repo.get_coin_history("BTC-USD"),
-                repo.get_coin_history("ETH-USD"),
-                "BTC",
-                "ETH",
-                7,
-            )
-            fig_cmp = build_comparison_figure(merged, COINS["BTC"], COINS["ETH"])
-            self.assertEqual(len(fig_cmp.data), 2)
+            def json(self):
+                return self._payload
+
+        fake_market_payload = [
+            {
+                "id": "bitcoin",
+                "symbol": "btc",
+                "name": "Bitcoin",
+                "market_cap_rank": 1,
+                "current_price": 85000.0,
+                "price_change_percentage_24h": 2.5,
+                "market_cap": 1_680_000_000_000,
+                "total_volume": 32_000_000_000,
+            }
+        ]
+        # Verify st.cache_data prevents repeated HTTP calls across repeated invocations
+        with patch("src.market_api._HTTP.get", return_value=FakeResp(fake_market_payload)) as mock_get:
+            first = fetch_market_overview()
+            second = fetch_market_overview()
+            self.assertEqual(first["coins"][0]["symbol"], "BTC")
+            self.assertEqual(second["coins"][0]["current_price"], 85000.0)
+            self.assertEqual(mock_get.call_count, 1)
+
+        # Verify graceful MarketAPIError when all live APIs fail and no DB backup exists
+        fetch_market_overview.clear()
+        with patch("src.market_api._HTTP.get", side_effect=requests.Timeout("timeout")):
+            with self.assertRaises(MarketAPIError):
+                fetch_market_overview()
+
+        fetch_coin_history.clear()
+        with patch("src.market_api._HTTP.get", side_effect=requests.Timeout("timeout")):
+            with patch("src.market_api.fetch_coinbase_daily_candles", side_effect=CoinbaseAPIError("down")):
+                with patch("src.market_api._load_db_history_safely", return_value=None):
+                    with self.assertRaises(MarketAPIError):
+                        fetch_coin_history("bitcoin")
+
+        fetch_market_overview.clear()
+        fetch_coin_history.clear()
 
 
 if __name__ == "__main__":

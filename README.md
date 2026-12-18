@@ -1,36 +1,30 @@
-# CryptoLens — Cryptocurrency Analytics & Portfolio Management Platform
+# CryptoLens
 
-> **“Understand, Track and Analyze Your Cryptocurrency Investments.”**
+> **Understand Cryptocurrency Market Behavior.**
 
-CryptoLens is a responsive, mobile-friendly Streamlit + Render PostgreSQL web application combining live market exploration, Coinbase Exchange historical analysis, multi-portfolio management, watchlists, price alerts, investment reports (CSV/PDF), and role-based user authentication.
+CryptoLens is a fast, beginner-friendly, dark-fintech cryptocurrency analytics dashboard built with **Python**, **Streamlit**, **Pandas**, **NumPy**, and **Plotly**.
 
-> **Market Observation & Portfolio Tracker:** CryptoLens is built for observing market behavior and tracking personal holdings — not financial or investment advice.
+## Core Sections
 
-## Key Features
+1. **Market Overview** — *What is happening in the cryptocurrency market?*
+   Live prices, 24h percentage changes, market capitalization, 24h trading volume, search, and sorting for popular coins (`BTC`, `ETH`, `SOL`, `BNB`, `XRP`, `DOGE`, `ADA`, `AVAX`, `LINK`, `DOT`).
+2. **Price Analysis** — *How has the cryptocurrency price changed?*
+   7-day and 30-day historical price charts with starting price, current price, highest/lowest price, and automatic percentage change calculations.
+3. **Volatility Analysis** — *How much has the cryptocurrency price fluctuated?*
+   Daily returns, historical volatility (standard deviation of daily returns), daily return bar chart, price fluctuation chart, and plain-English interpretation.
+4. **Volume Analysis** — *How active is cryptocurrency trading?*
+   Daily trading volume chart, period average, comparison with the previous 7-day average, and `Volume Ratio = Current Volume / Average Volume`.
+5. **Coin Comparison** — *Which of the two cryptocurrencies performed better during the selected period?*
+   Compares two coins normalized to **0.00%** on the exact same starting date so relative performance is clear across any price scale.
 
-- **Authentication & Security (`src/auth.py`):**
-  - Registration & login with `bcrypt` password hashing and strength validation
-  - Email verification codes & password reset (SMTP when configured, with in-app verification fallback)
-  - Optional **Google OAuth2** (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`)
-  - **Two-Factor Authentication (TOTP 2FA)** with QR code setup (`pyotp` + `qrcode`)
-  - **Remember Me** persistent sessions, **Guest Mode**, and **User / Admin RBAC**
-- **Home Dashboard (`src/views/home_view.py`):**
-  - Portfolio value, invested amount, total P&L, daily P&L, overall return %, and asset count
-  - Global market cap, 24h volume, BTC/ETH dominance, top gainers/losers, trending, recently viewed, portfolio performance graph, market overview chart, and crypto news
-- **Market Explorer & Coin Details (`src/views/market_view.py`, `src/views/coin_detail_view.py`):**
-  - Search with live suggestions, category filters (`AI`, `Meme`, `Stablecoins`, `DeFi`, `Gaming`, `Layer 1`, `Layer 2`, `Web3`), price/market-cap/volume filters, `1h`/`24h`/`7d` metrics, 7-day sparklines, and pagination
-  - Dedicated coin details with `1H`/`24H`/`7D`/`30D`/`90D`/`1Y`/`ALL` price line & OHLC candlestick charts, ATH/ATL, supply stats, project links, news, and quick actions
-- **Coinbase Exchange Comparison (`src/views/coinbase_compare_view.py`):**
-  - Stores daily `BTC-USD`, `ETH-USD`, and `SOL-USD` candles from Coinbase Exchange in PostgreSQL/SQLite with `7D`/`30D`/`90D` windows, 7-day moving average, coin-unit volume, date inspector, and normalized two-coin comparison
-- **Portfolios, Watchlist, Alerts & Reports (`src/views/portfolio_view.py`, `src/portfolio.py`):**
-  - Multiple portfolios per user, live P&L & allocation charts, watchlist stars, price alerts, and **CSV / PDF** investment report downloads
-- **Admin Panel (`src/views/account_view.py`):**
-  - System/database metrics, user role & verification management, and manual Coinbase sync
+## Performance & Architecture
 
-## Local Development
+- Uses `@st.cache_data` (`120s` for market overview, `300s` for coin history) to eliminate duplicate API calls across reruns and section switches.
+- Loads only the curated coin data needed by the active section with strict HTTP timeouts (`8s`), automatic CoinGecko -> Coinbase Exchange live fallback, and optional PostgreSQL/SQLite historical backup (`src/database.py`).
+
+## Run Locally
 
 ```bash
-cd cryptolens-streamlit
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -43,13 +37,6 @@ Run tests:
 python -m unittest discover -s tests -v
 ```
 
-## Deploying to Streamlit Community Cloud + Render PostgreSQL
+## Deploy on Streamlit Community Cloud
 
-1. Create a free PostgreSQL database on [Render](https://dashboard.render.com/) and copy the **External Database URL**.
-2. Push this repository to GitHub (`git push -u origin main`).
-3. Deploy `app.py` on [Streamlit Community Cloud](https://share.streamlit.io/) and add to **Advanced settings -> Secrets**:
-   ```toml
-   DATABASE_URL = "postgresql://USER:PASSWORD@HOST.oregon-postgres.render.com/DBNAME?sslmode=require"
-   ADMIN_EMAILS = "your_email@example.com"
-   ```
-   Optional Secrets in `.env.example`: `COINGECKO_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`.
+Push to GitHub and deploy `app.py` on [share.streamlit.io](https://share.streamlit.io/). Optionally set `DATABASE_URL` (Render PostgreSQL) or `COINGECKO_API_KEY` in **Secrets**.

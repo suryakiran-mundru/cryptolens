@@ -7,11 +7,12 @@ from typing import Any
 
 import requests
 
-from src.config import DATA_SOURCE_NAME, FETCH_LOOKBACK_DAYS
+from src.config import API_TIMEOUT_SECONDS, HISTORY_LOOKBACK_DAYS
 
 COINBASE_EXCHANGE_BASE_URL = "https://api.exchange.coinbase.com"
 DAILY_GRANULARITY_SECONDS = 86400
-REQUEST_TIMEOUT_SECONDS = 12
+REQUEST_TIMEOUT_SECONDS = API_TIMEOUT_SECONDS
+DATA_SOURCE_NAME = "Coinbase Exchange"
 
 
 class CoinbaseAPIError(RuntimeError):
@@ -75,7 +76,7 @@ def parse_coinbase_candles(
 def fetch_coinbase_daily_candles(
     product_id: str,
     coin_symbol: str,
-    lookback_days: int = FETCH_LOOKBACK_DAYS,
+    lookback_days: int = HISTORY_LOOKBACK_DAYS,
 ) -> list[dict[str, Any]]:
     """Fetch historical daily OHLCV candles from Coinbase Exchange public API."""
     end_dt = datetime.now(timezone.utc)
