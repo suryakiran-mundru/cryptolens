@@ -1,4 +1,4 @@
-"""Vectorized Pandas & NumPy market analytics calculations for CryptoLens."""
+"""Vectorized Pandas & NumPy market analytics calculations with FX currency support."""
 
 from __future__ import annotations
 
@@ -45,16 +45,26 @@ def slice_window(df: pd.DataFrame, period_days: int) -> pd.DataFrame:
     return sliced.reset_index(drop=True)
 
 
-def compute_price_analysis(df: pd.DataFrame, period_days: int) -> dict[str, Any]:
-    """Calculate starting price, current price, high, low, and percentage change."""
+def compute_price_analysis(
+    df: pd.DataFrame,
+    period_days: int,
+    fx_rate: float = 1.0,
+    live_price_usd: float | None = None,
+) -> dict[str, Any]:
+    """Calculate starting price, latest/current price, high, low, and % change in target currency."""
     window = slice_window(df, period_days)
-    prices = window["close_usd"].to_numpy(dtype=float)
+    prices_usd = window["close_usd"].to_numpy(dtype=float).copy()
+    if live_price_usd is not None and live_price_usd > 0:
+        prices_usd[-1] = float(live_price_usd)
+
+    prices = prices_usd * float(fx_rate)
+    window["close_converted"] = prices
 
     starting_price = float(prices[0])
     current_price = float(prices[-1])
     highest_price = float(np.max(prices))
     lowest_price = float(np.min(prices))
-    price_change_usd = current_price - starting_price
+    price_change = current_price - starting_price
     percentage_change = (
         ((current_price - starting_price) / starting_price) * 100.0
         if starting_price > 0
@@ -71,8 +81,10 @@ def compute_price_analysis(df: pd.DataFrame, period_days: int) -> dict[str, Any]
         "current_price": current_price,
         "highest_price": highest_price,
         "lowest_price": lowest_price,
-        "price_change_usd": price_change_usd,
+        "price_change": price_change,
+        "price_change_usd": float(prices_usd[-1] - prices_usd[0]),
         "percentage_change": float(percentage_change),
+        "uses_live_price": bool(live_price_usd is not None and live_price_usd > 0),
         "series_df": window,
     }
 
@@ -98,12 +110,15 @@ def classify_volatility(volatility_pct: float) -> dict[str, str]:
     }
 
 
-def compute_volatility_analysis(df: pd.DataFrame, period_days: int) -> dict[str, Any]:
+def compute_volatility_analysis(
+    df: pd.DataFrame,
+    period_days: int,
+    fx_rate: float = 1.0,
+) -> dict[str, Any]:
     """Calculate daily returns, historical volatility (std dev), and price fluctuation series."""
     window = slice_window(df, period_days)
-    prices = window["close_usd"].to_numpy(dtype=float)
+    prices = window["close_usd"].to_numpy(dtype=float) * float(fx_rate)
 
-    # Daily percentage returns: ((P_t - P_{t-1}) / P_{t-1}) * 100
     daily_returns = np.empty_like(prices)
     daily_returns[0] = np.nan
     daily_returns[1:] = ((prices[1:] - prices[:-1]) / prices[:-1]) * 100.0
@@ -113,7 +128,6 @@ def compute_volatility_analysis(df: pd.DataFrame, period_days: int) -> dict[str,
     max_gain_day = float(np.max(valid_returns)) if len(valid_returns) > 0 else 0.0
     max_drop_day = float(np.min(valid_returns)) if len(valid_returns) > 0 else 0.0
 
-    # Price fluctuation: absolute daily move (%) and deviation from period mean price (%)
     mean_price = float(np.mean(prices))
     fluctuation_from_mean_pct = ((prices - mean_price) / mean_price) * 100.0
 
@@ -130,7 +144,7 @@ def compute_volatility_analysis(df: pd.DataFrame, period_days: int) -> dict[str,
         "volatility_pct": volatility_pct,
         "max_gain_day_pct": max_gain_day,
         "max_drop_day_pct": max_drop_day,
-        "mean_price_usd": mean_price,
+        "mean_price_converted": mean_price,
         "level": rating["level"],
         "tone": rating["tone"],
         "explanation": rating["explanation"],
@@ -138,23 +152,32 @@ def compute_volatility_analysis(df: pd.DataFrame, period_days: int) -> dict[str,
     }
 
 
-def compute_volume_analysis(df: pd.DataFrame, period_days: int) -> dict[str, Any]:
+def compute_volume_analysis(
+    df: pd.DataFrame,
+    period_days: int,
+    fx_rate: float = 1.0,
+    live_volume_usd: float | None = None,
+) -> dict[str, Any]:
     """Calculate daily volume, period average, previous 7-day average, and Volume Ratio."""
     full_sorted = _prepare_sorted_history(df)
     window = slice_window(full_sorted, period_days)
 
-    # Display exactly period_days bars when period_days+1 points were fetched for returns
     if len(window) > period_days:
         vol_df = window.iloc[-period_days:].copy().reset_index(drop=True)
     else:
         vol_df = window.copy().reset_index(drop=True)
 
-    volumes = vol_df["volume_usd"].to_numpy(dtype=float)
+    volumes_usd = vol_df["volume_usd"].to_numpy(dtype=float).copy()
+    if live_volume_usd is not None and live_volume_usd > 0:
+        volumes_usd[-1] = float(live_volume_usd)
+
+    volumes = volumes_usd * float(fx_rate)
+    vol_df["volume_converted"] = volumes
+
     current_volume = float(volumes[-1])
     average_volume = float(np.mean(volumes)) if len(volumes) > 0 else 0.0
 
-    # Previous 7-day average: the 7 days immediately preceding the current day
-    all_vols = full_sorted["volume_usd"].to_numpy(dtype=float)
+    all_vols = full_sorted["volume_usd"].to_numpy(dtype=float) * float(fx_rate)
     if len(all_vols) >= 8:
         prev_7_slice = all_vols[-8:-1]
     elif len(all_vols) >= 2:
@@ -191,7 +214,7 @@ def compute_volume_analysis(df: pd.DataFrame, period_days: int) -> dict[str, Any
             f"the {period_days}-day average ({vs_period_avg_pct:+.1f}%), indicating quieter trading."
         )
 
-    vol_df["above_avg"] = vol_df["volume_usd"] >= average_volume
+    vol_df["above_avg"] = vol_df["volume_converted"] >= average_volume
 
     return {
         "period_days": period_days,
@@ -204,6 +227,7 @@ def compute_volume_analysis(df: pd.DataFrame, period_days: int) -> dict[str, Any
         "vs_period_avg_pct": float(vs_period_avg_pct),
         "vs_prev_7d_pct": float(vs_prev_7d_pct),
         "explanation": ratio_explanation,
+        "uses_live_volume": bool(live_volume_usd is not None and live_volume_usd > 0),
         "series_df": vol_df,
     }
 
@@ -214,6 +238,9 @@ def compute_coin_comparison(
     symbol_a: str,
     symbol_b: str,
     period_days: int,
+    fx_rate: float = 1.0,
+    live_price_a_usd: float | None = None,
+    live_price_b_usd: float | None = None,
 ) -> dict[str, Any]:
     """Normalize two coins to 0.00% on the exact same starting date and compare % returns."""
     win_a = slice_window(df_a, period_days)
@@ -233,8 +260,17 @@ def compute_coin_comparison(
         )
 
     merged = merged.reset_index(drop=True)
-    prices_a = merged["close_usd_a"].to_numpy(dtype=float)
-    prices_b = merged["close_usd_b"].to_numpy(dtype=float)
+    prices_a_usd = merged["close_usd_a"].to_numpy(dtype=float).copy()
+    prices_b_usd = merged["close_usd_b"].to_numpy(dtype=float).copy()
+    if live_price_a_usd is not None and live_price_a_usd > 0:
+        prices_a_usd[-1] = float(live_price_a_usd)
+    if live_price_b_usd is not None and live_price_b_usd > 0:
+        prices_b_usd[-1] = float(live_price_b_usd)
+
+    prices_a = prices_a_usd * float(fx_rate)
+    prices_b = prices_b_usd * float(fx_rate)
+    merged["close_converted_a"] = prices_a
+    merged["close_converted_b"] = prices_b
 
     start_a = float(prices_a[0])
     start_b = float(prices_b[0])
@@ -266,29 +302,39 @@ def compute_coin_comparison(
     }
 
 
-def format_usd(value: float | None) -> str:
-    """Format USD currency cleanly for high-price and sub-dollar coins."""
+def format_money(value: float | None, symbol: str = "$", rate: float = 1.0) -> str:
+    """Convert USD value using live FX rate and format cleanly with currency symbol."""
     if value is None or pd.isna(value):
         return "N/A"
-    v = float(value)
+    v = float(value) * float(rate)
     if abs(v) < 0.01 and v != 0:
-        return f"${v:,.5f}"
+        return f"{symbol}{v:,.5f}"
     if abs(v) < 1 and v != 0:
-        return f"${v:,.4f}"
-    return f"${v:,.2f}"
+        return f"{symbol}{v:,.4f}"
+    if abs(v) >= 1000:
+        return f"{symbol}{v:,.2f}"
+    return f"{symbol}{v:,.2f}"
+
+
+def format_compact_money(value: float | None, symbol: str = "$", rate: float = 1.0) -> str:
+    """Convert USD value and format large market caps / volumes concisely."""
+    if value is None or pd.isna(value):
+        return "N/A"
+    v = float(value) * float(rate)
+    if abs(v) >= 1_000_000_000_000:
+        return f"{symbol}{v / 1_000_000_000_000:,.2f}T"
+    if abs(v) >= 1_000_000_000:
+        return f"{symbol}{v / 1_000_000_000:,.2f}B"
+    if abs(v) >= 1_000_000:
+        return f"{symbol}{v / 1_000_000:,.2f}M"
+    if abs(v) >= 1_000:
+        return f"{symbol}{v:,.0f}"
+    return f"{symbol}{v:,.2f}"
+
+
+def format_usd(value: float | None) -> str:
+    return format_money(value, symbol="$", rate=1.0)
 
 
 def format_compact_usd(value: float | None) -> str:
-    """Format large USD market caps and trading volumes concisely."""
-    if value is None or pd.isna(value):
-        return "N/A"
-    v = float(value)
-    if abs(v) >= 1_000_000_000_000:
-        return f"${v / 1_000_000_000_000:,.2f}T"
-    if abs(v) >= 1_000_000_000:
-        return f"${v / 1_000_000_000:,.2f}B"
-    if abs(v) >= 1_000_000:
-        return f"${v / 1_000_000:,.2f}M"
-    if abs(v) >= 1_000:
-        return f"${v:,.0f}"
-    return f"${v:,.2f}"
+    return format_compact_money(value, symbol="$", rate=1.0)

@@ -1,7 +1,9 @@
-"""Fast, cached cryptocurrency API client (CoinGecko + Coinbase Exchange live fallback)."""
+"""Fast, batched, cached cryptocurrency API client (CoinGecko + concurrent Coinbase live fallback)."""
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any
 
@@ -13,18 +15,19 @@ from src.coinbase_client import CoinbaseAPIError, fetch_coinbase_daily_candles
 from src.config import (
     API_TIMEOUT_SECONDS,
     COINS_BY_ID,
+    FRESHNESS_THRESHOLD_SECONDS,
     HISTORY_CACHE_TTL_SECONDS,
     HISTORY_LOOKBACK_DAYS,
     MARKET_CACHE_TTL_SECONDS,
     POPULAR_COINS,
 )
-from src.database import DatabaseError, MarketRepository, resolve_secret
+from src.database import DatabaseError, get_repository, resolve_secret
 
 COINGECKO_BASE = "https://api.coingecko.com/api/v3"
 COINBASE_BASE = "https://api.exchange.coinbase.com"
 
 _HTTP = requests.Session()
-_HTTP.headers.update({"Accept": "application/json", "User-Agent": "CryptoLens/3.0"})
+_HTTP.headers.update({"Accept": "application/json", "User-Agent": "CryptoLens/3.2"})
 
 
 class MarketAPIError(RuntimeError):
@@ -38,54 +41,87 @@ def _coingecko_headers() -> dict[str, str]:
     return {}
 
 
-def _fetch_coinbase_overview_live() -> tuple[list[dict[str, Any]], str]:
-    """Live fallback using Coinbase Exchange 24h stats when CoinGecko is rate-limited."""
-    rows: list[dict[str, Any]] = []
-    for idx, coin in enumerate(POPULAR_COINS, start=1):
-        pid = coin.get("coinbase_product_id")
-        if not pid:
-            continue
-        try:
-            resp = _HTTP.get(
-                f"{COINBASE_BASE}/products/{pid}/stats",
-                timeout=API_TIMEOUT_SECONDS,
-            )
-            if resp.status_code != 200:
-                continue
-            stats = resp.json()
-            open_p = float(stats.get("open") or 0)
-            last_p = float(stats.get("last") or 0)
-            vol_units = float(stats.get("volume") or 0)
-            if last_p <= 0:
-                continue
-            chg_24h = ((last_p - open_p) / open_p * 100.0) if open_p > 0 else 0.0
-            rows.append(
-                {
-                    "id": coin["id"],
-                    "symbol": coin["symbol"],
-                    "name": coin["name"],
-                    "market_cap_rank": idx,
-                    "current_price": last_p,
-                    "price_change_percentage_24h": chg_24h,
-                    "market_cap": None,
-                    "total_volume": vol_units * last_p,
-                }
-            )
-        except Exception:
-            continue
+def _fetch_one_coinbase_stat(idx_and_coin: tuple[int, dict[str, str]]) -> dict[str, Any] | None:
+    idx, coin = idx_and_coin
+    pid = coin.get("coinbase_product_id")
+    if not pid:
+        return None
+    try:
+        resp = _HTTP.get(
+            f"{COINBASE_BASE}/products/{pid}/stats",
+            timeout=API_TIMEOUT_SECONDS,
+        )
+        if resp.status_code != 200:
+            return None
+        stats = resp.json()
+        open_p = float(stats.get("open") or 0)
+        last_p = float(stats.get("last") or 0)
+        vol_units = float(stats.get("volume") or 0)
+        if last_p <= 0:
+            return None
+        chg_24h = ((last_p - open_p) / open_p * 100.0) if open_p > 0 else 0.0
+        return {
+            "id": coin["id"],
+            "symbol": coin["symbol"],
+            "name": coin["name"],
+            "market_cap_rank": idx,
+            "current_price": last_p,
+            "price_change_percentage_24h": chg_24h,
+            "market_cap": None,
+            "total_volume": vol_units * last_p,
+            "sparkline_7d": [],
+            "last_updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+    except Exception:
+        return None
 
+
+def _fetch_coinbase_overview_live(coin_ids: tuple[str, ...]) -> tuple[list[dict[str, Any]], str]:
+    """Concurrent live fallback using Coinbase Exchange /stats when CoinGecko is rate-limited."""
+    targets = [
+        (idx, COINS_BY_ID[cid])
+        for idx, cid in enumerate(coin_ids, start=1)
+        if cid in COINS_BY_ID and COINS_BY_ID[cid].get("coinbase_product_id")
+    ]
+    rows: list[dict[str, Any]] = []
+    if targets:
+        with ThreadPoolExecutor(max_workers=min(6, len(targets))) as pool:
+            futures = [pool.submit(_fetch_one_coinbase_stat, item) for item in targets]
+            for fut in as_completed(futures):
+                res = fut.result()
+                if res:
+                    rows.append(res)
+
+    rows.sort(key=lambda r: r.get("market_cap_rank") or 9999)
     if not rows:
         raise MarketAPIError(
             "Unable to reach live cryptocurrency market APIs right now. Please try again shortly."
         )
-    return rows, "Coinbase Exchange (Live)"
+    return rows, "Coinbase Exchange (Periodic Live)"
+
+
+def _format_api_timestamp(iso_str: str | None) -> str:
+    if not iso_str:
+        return datetime.now(timezone.utc).strftime("%b %d, %Y · %H:%M:%S UTC")
+    try:
+        dt = datetime.fromisoformat(str(iso_str).replace("Z", "+00:00")).astimezone(timezone.utc)
+        return dt.strftime("%b %d, %Y · %H:%M:%S UTC")
+    except ValueError:
+        return str(iso_str)
 
 
 @st.cache_data(ttl=MARKET_CACHE_TTL_SECONDS, show_spinner=False)
-def fetch_market_overview() -> dict[str, Any]:
-    """Fetch current prices, 24h changes, market cap, and 24h volume for curated popular coins."""
-    ids_param = ",".join(c["id"] for c in POPULAR_COINS)
-    fetched_at = datetime.now(timezone.utc).strftime("%b %d, %Y · %H:%M UTC")
+def fetch_batch_market_data(coin_ids: tuple[str, ...]) -> dict[str, Any]:
+    """Fetch live prices, 24h %, 24h volume, market cap, and 7d sparklines in ONE batch API call."""
+    unique_ids = tuple(dict.fromkeys(cid for cid in coin_ids if cid))
+    if not unique_ids:
+        unique_ids = tuple(c["id"] for c in POPULAR_COINS)
+
+    ids_param = ",".join(unique_ids)
+    now_epoch = time.time()
+    fetched_at = datetime.fromtimestamp(now_epoch, tz=timezone.utc).strftime(
+        "%b %d, %Y · %H:%M:%S UTC"
+    )
 
     try:
         resp = _HTTP.get(
@@ -94,9 +130,9 @@ def fetch_market_overview() -> dict[str, Any]:
                 "vs_currency": "usd",
                 "ids": ids_param,
                 "order": "market_cap_desc",
-                "per_page": len(POPULAR_COINS),
+                "per_page": max(len(unique_ids), 20),
                 "page": 1,
-                "sparkline": "false",
+                "sparkline": "true",
                 "price_change_percentage": "24h",
             },
             headers=_coingecko_headers(),
@@ -105,40 +141,74 @@ def fetch_market_overview() -> dict[str, Any]:
         if resp.status_code == 200:
             raw = resp.json()
             if isinstance(raw, list) and len(raw) > 0:
-                coins = [
-                    {
-                        "id": str(c.get("id", "")),
-                        "symbol": str(c.get("symbol", "")).upper(),
-                        "name": str(c.get("name", "")),
-                        "market_cap_rank": c.get("market_cap_rank"),
-                        "current_price": float(c.get("current_price") or 0),
-                        "price_change_percentage_24h": float(
-                            c.get("price_change_percentage_24h") or 0
-                        ),
-                        "market_cap": (
-                            float(c["market_cap"])
-                            if c.get("market_cap") is not None
-                            else None
-                        ),
-                        "total_volume": float(c.get("total_volume") or 0),
-                    }
-                    for c in raw
-                    if c.get("current_price") is not None
-                ]
+                coins = []
+                latest_provider_ts = None
+                for c in raw:
+                    if c.get("current_price") is None:
+                        continue
+                    spark = (c.get("sparkline_in_7d") or {}).get("price") or []
+                    last_upd = c.get("last_updated")
+                    if last_upd and (not latest_provider_ts or str(last_upd) > str(latest_provider_ts)):
+                        latest_provider_ts = last_upd
+                    coins.append(
+                        {
+                            "id": str(c.get("id", "")),
+                            "symbol": str(c.get("symbol", "")).upper(),
+                            "name": str(c.get("name", "")),
+                            "market_cap_rank": c.get("market_cap_rank"),
+                            "current_price": float(c.get("current_price") or 0),
+                            "price_change_percentage_24h": float(
+                                c.get("price_change_percentage_24h") or 0
+                            ),
+                            "market_cap": (
+                                float(c["market_cap"])
+                                if c.get("market_cap") is not None
+                                else None
+                            ),
+                            "total_volume": float(c.get("total_volume") or 0),
+                            "sparkline_7d": [float(p) for p in spark if p is not None],
+                            "last_updated": last_upd,
+                        }
+                    )
                 if coins:
                     return {
                         "coins": coins,
-                        "source": "CoinGecko (Live)",
+                        "by_id": {c["id"]: c for c in coins},
+                        "source": "CoinGecko API (Periodic Live)",
                         "updated_at": fetched_at,
+                        "provider_updated_at": _format_api_timestamp(latest_provider_ts),
+                        "fetched_epoch": now_epoch,
+                        "is_stale": False,
                     }
     except requests.RequestException:
         pass
 
-    coins, source = _fetch_coinbase_overview_live()
+    coins, source = _fetch_coinbase_overview_live(unique_ids)
     return {
         "coins": coins,
+        "by_id": {c["id"]: c for c in coins},
         "source": source,
         "updated_at": fetched_at,
+        "provider_updated_at": fetched_at,
+        "fetched_epoch": now_epoch,
+        "is_stale": False,
+    }
+
+
+def fetch_market_overview(extra_ids: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Convenience wrapper fetching all POPULAR_COINS plus any extra Wishlist coin IDs in one batch."""
+    all_ids = tuple(dict.fromkeys([c["id"] for c in POPULAR_COINS] + list(extra_ids)))
+    return fetch_batch_market_data(all_ids)
+
+
+def compute_freshness_status(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return honest freshness status ('API Live' vs 'Stale Data') based on age and failure flags."""
+    age_s = max(0.0, time.time() - float(payload.get("fetched_epoch") or time.time()))
+    is_stale = bool(payload.get("is_stale")) or age_s > FRESHNESS_THRESHOLD_SECONDS
+    return {
+        "is_stale": is_stale,
+        "age_seconds": int(age_s),
+        "label": "Stale Data (Cached)" if is_stale else "Live Market (API Periodic)",
     }
 
 
@@ -184,8 +254,7 @@ def _normalize_coingecko_history(
 
 def _persist_coinbase_candles_safely(candles: list[dict[str, Any]]) -> None:
     try:
-        repo = MarketRepository()
-        repo.init_schema()
+        repo = get_repository()
         repo.upsert_candles(candles)
     except Exception:
         pass
@@ -195,18 +264,16 @@ def _load_db_history_safely(product_id: str, lookback_days: int) -> pd.DataFrame
     if not product_id:
         return None
     try:
-        repo = MarketRepository()
-        repo.init_schema()
+        repo = get_repository()
         db_df = repo.get_coin_history(product_id, limit_days=lookback_days)
         if len(db_df) >= 2:
-            out = pd.DataFrame(
+            return pd.DataFrame(
                 {
                     "trade_date": db_df["trade_date"],
                     "close_usd": db_df["close_usd"].astype(float),
                     "volume_usd": (db_df["volume_units"] * db_df["close_usd"]).astype(float),
                 }
             )
-            return out
     except DatabaseError:
         pass
     except Exception:
@@ -219,18 +286,14 @@ def fetch_coin_history(
     coin_id: str,
     lookback_days: int = HISTORY_LOOKBACK_DAYS,
 ) -> dict[str, Any]:
-    """Fetch cached daily historical price (USD) and trading volume (USD) for one coin.
-
-    Order of live sources:
-    1. CoinGecko daily market_chart
-    2. Coinbase Exchange daily candles (for supported USD pairs, persisted to DB)
-    3. Stored database backup if both live APIs are temporarily unreachable
-    """
+    """Fetch cached daily historical price (USD) and trading volume (USD) for one coin."""
     coin_meta = COINS_BY_ID.get(coin_id)
-    if not coin_meta:
-        raise MarketAPIError(f"Unsupported cryptocurrency: {coin_id}")
-
-    fetched_at = datetime.now(timezone.utc).strftime("%b %d, %Y · %H:%M UTC")
+    coinbase_pid = coin_meta.get("coinbase_product_id", "") if coin_meta else ""
+    display_name = f"{coin_meta['name']} ({coin_meta['symbol']})" if coin_meta else coin_id
+    now_epoch = time.time()
+    fetched_at = datetime.fromtimestamp(now_epoch, tz=timezone.utc).strftime(
+        "%b %d, %Y · %H:%M:%S UTC"
+    )
 
     # 1. Primary live API: CoinGecko
     try:
@@ -251,18 +314,19 @@ def fetch_coin_history(
             df = _normalize_coingecko_history(prices, vols)
             return {
                 "df": df,
-                "source": "CoinGecko (Live)",
+                "source": "CoinGecko API (Historical Daily)",
                 "updated_at": fetched_at,
+                "fetched_epoch": now_epoch,
+                "is_stale": False,
             }
     except (requests.RequestException, ValueError, MarketAPIError):
         pass
 
     # 2. Secondary live API: Coinbase Exchange
-    pid = coin_meta.get("coinbase_product_id", "")
-    if pid:
+    if coinbase_pid and coin_meta:
         try:
             candles = fetch_coinbase_daily_candles(
-                product_id=pid,
+                product_id=coinbase_pid,
                 coin_symbol=coin_meta["symbol"],
                 lookback_days=lookback_days,
             )
@@ -277,21 +341,25 @@ def fetch_coin_history(
                 "df": cb_df[["trade_date", "close_usd", "volume_usd"]]
                 .sort_values("trade_date")
                 .reset_index(drop=True),
-                "source": f"Coinbase Exchange ({pid})",
+                "source": f"Coinbase Exchange ({coinbase_pid})",
                 "updated_at": fetched_at,
+                "fetched_epoch": now_epoch,
+                "is_stale": False,
             }
         except CoinbaseAPIError:
             pass
 
-    # 3. Database stored history if live APIs are unreachable
-    db_df = _load_db_history_safely(pid, lookback_days)
+    # 3. Database backup if live APIs are unreachable (explicitly marked stale)
+    db_df = _load_db_history_safely(coinbase_pid, lookback_days)
     if db_df is not None:
         return {
             "df": db_df,
-            "source": "Stored Database Backup",
+            "source": "Stored Database Backup (Stale)",
             "updated_at": fetched_at,
+            "fetched_epoch": now_epoch,
+            "is_stale": True,
         }
 
     raise MarketAPIError(
-        f"Unable to load historical market data for {coin_meta['name']} ({coin_meta['symbol']}) right now. Please try again shortly."
+        f"Unable to load historical market data for {display_name} right now. Please try again shortly."
     )

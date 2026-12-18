@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import streamlit as st
 
-from src.config import APP_NAME, APP_TAGLINE, DEFAULT_PERIOD, NAV_SECTIONS
-from src.market_api import fetch_coin_history, fetch_market_overview
+from src.config import (
+    APP_NAME,
+    APP_TAGLINE,
+    DEFAULT_PERIOD,
+    NAV_SECTIONS,
+    SUPPORTED_CURRENCIES,
+)
+from src.fx_service import fetch_usd_exchange_rates
+from src.market_api import fetch_batch_market_data, fetch_coin_history
 from src.views.coin_comparison import render_coin_comparison
 from src.views.market_overview import render_market_overview
 from src.views.price_analysis import render_price_analysis
@@ -26,7 +33,6 @@ st.markdown(
       :root {
         --bg-navy: #070B14;
         --bg-charcoal: #0F172A;
-        --bg-card: #111827;
         --border-subtle: rgba(148, 163, 184, 0.16);
         --text-white: #F8FAFC;
         --text-muted: #94A3B8;
@@ -48,18 +54,11 @@ st.markdown(
       }
 
       /* Header */
-      .cl-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 0.75rem;
-        margin-bottom: 0.65rem;
-      }
       .cl-brand {
         display: flex;
         align-items: center;
         gap: 0.75rem;
+        margin-bottom: 0.45rem;
       }
       .cl-logo {
         width: 38px;
@@ -72,50 +71,73 @@ st.markdown(
         place-items: center;
         font-weight: 800;
         font-size: 1.05rem;
+        flex-shrink: 0;
       }
       .cl-title {
         margin: 0;
-        font-size: 1.6rem;
+        font-size: 1.55rem;
         font-weight: 800;
         color: var(--text-white);
         letter-spacing: -0.02em;
         line-height: 1.1;
       }
       .cl-tagline {
-        margin: 0.18rem 0 0 0;
-        font-size: 0.88rem;
+        margin: 0.16rem 0 0 0;
+        font-size: 0.86rem;
         color: var(--text-muted);
       }
 
       /* Section Headings */
       .cl-sec-title {
         margin: 0.2rem 0 0.1rem 0;
-        font-size: 1.32rem;
+        font-size: 1.3rem;
         font-weight: 700;
         color: var(--text-white);
       }
       .cl-sec-question {
-        margin: 0 0 0.75rem 0;
+        margin: 0 0 0.7rem 0;
         font-size: 0.92rem;
         color: var(--accent-cyan);
         font-weight: 500;
       }
+      .cl-subsection-head {
+        font-size: 0.96rem;
+        font-weight: 700;
+        color: var(--text-white);
+        margin: 0.35rem 0 0.55rem 0;
+      }
 
-      /* Source Strip */
+      /* Status & Source Strip */
       .cl-source-strip {
         display: flex;
         flex-wrap: wrap;
-        gap: 0.45rem 1.4rem;
+        align-items: center;
+        gap: 0.45rem 1.2rem;
         background-color: var(--bg-charcoal);
         border: 1px solid var(--border-subtle);
         border-radius: 10px;
-        padding: 0.52rem 0.9rem;
-        font-size: 0.82rem;
+        padding: 0.52rem 0.85rem;
+        font-size: 0.81rem;
         color: var(--text-muted);
         margin-bottom: 0.95rem;
       }
       .cl-source-strip strong {
         color: var(--text-white);
+      }
+      .cl-status-pill {
+        display: inline-block;
+        padding: 0.15rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.74rem;
+        font-weight: 700;
+      }
+      .cl-status-live {
+        background-color: rgba(16, 185, 129, 0.16);
+        color: #34D399;
+      }
+      .cl-status-stale {
+        background-color: rgba(245, 158, 11, 0.18);
+        color: #FBBF24;
       }
 
       /* KPI Cards */
@@ -138,7 +160,7 @@ st.markdown(
         margin-bottom: 0.35rem;
       }
       .cl-kpi-value {
-        font-size: 1.48rem;
+        font-size: 1.44rem;
         font-weight: 800;
         color: var(--text-white);
         letter-spacing: -0.02em;
@@ -172,34 +194,34 @@ st.markdown(
         line-height: 1.35;
       }
 
-      /* Market Overview Rows */
+      /* Market Overview & Wishlist Rows */
       .cl-row-main {
-        font-size: 0.98rem;
+        font-size: 0.97rem;
         color: var(--text-white);
       }
       .cl-rank {
         color: var(--accent-cyan);
         font-weight: 700;
-        font-size: 0.85rem;
+        font-size: 0.84rem;
       }
       .cl-sym {
         color: var(--text-muted);
-        font-size: 0.84rem;
+        font-size: 0.83rem;
         font-weight: 600;
       }
       .cl-row-price {
-        font-size: 1.12rem;
+        font-size: 1.1rem;
         font-weight: 800;
         color: var(--text-white);
-        margin-top: 0.15rem;
+        margin-top: 0.14rem;
       }
       .cl-row-label {
-        font-size: 0.74rem;
+        font-size: 0.73rem;
         color: var(--text-muted);
-        margin-bottom: 0.2rem;
+        margin-bottom: 0.18rem;
       }
       .cl-row-meta {
-        font-size: 0.88rem;
+        font-size: 0.86rem;
         font-weight: 600;
         color: var(--text-white);
       }
@@ -218,7 +240,7 @@ st.markdown(
       }
       .cl-muted {
         color: var(--text-muted);
-        font-size: 0.82rem;
+        font-size: 0.81rem;
       }
       .cl-card-title {
         font-size: 1.02rem;
@@ -298,7 +320,7 @@ st.markdown(
           gap: 0.6rem;
         }
         .cl-kpi-value {
-          font-size: 1.2rem;
+          font-size: 1.18rem;
         }
         .cl-cmp-grid {
           grid-template-columns: 1fr;
@@ -319,8 +341,9 @@ def _init_state() -> None:
         st.session_state["selected_coin_id"] = "bitcoin"
     if "selected_period_days" not in st.session_state:
         st.session_state["selected_period_days"] = DEFAULT_PERIOD
+    if "currency_code" not in st.session_state:
+        st.session_state["currency_code"] = "USD"
 
-    # Apply any programmatic navigation request BEFORE main_nav widget is instantiated
     if "_nav_target" in st.session_state:
         target = st.session_state.pop("_nav_target")
         if target in NAV_SECTIONS:
@@ -331,26 +354,36 @@ def _init_state() -> None:
 def main() -> None:
     _init_state()
 
-    h_left, h_right = st.columns([3.4, 1])
-    with h_left:
+    h_brand, h_curr, h_refresh = st.columns([2.6, 1.35, 0.95])
+    with h_brand:
         st.markdown(
             f"""
-            <div class="cl-header">
-              <div class="cl-brand">
-                <div class="cl-logo">CL</div>
-                <div>
-                  <h1 class="cl-title">{APP_NAME}</h1>
-                  <p class="cl-tagline">{APP_TAGLINE}</p>
-                </div>
+            <div class="cl-brand">
+              <div class="cl-logo">CL</div>
+              <div>
+                <h1 class="cl-title">{APP_NAME}</h1>
+                <p class="cl-tagline">{APP_TAGLINE}</p>
               </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
-    with h_right:
-        if st.button("↻ Refresh Data", width="stretch", key="global_refresh_btn"):
-            fetch_market_overview.clear()
+    with h_curr:
+        currency_codes = list(SUPPORTED_CURRENCIES.keys())
+        st.selectbox(
+            "Currency",
+            options=currency_codes,
+            format_func=lambda code: (
+                f"{code} ({SUPPORTED_CURRENCIES[code][1].strip()}) — {SUPPORTED_CURRENCIES[code][0]}"
+            ),
+            key="currency_code",
+            label_visibility="collapsed",
+        )
+    with h_refresh:
+        if st.button("↻ Refresh", width="stretch", key="global_refresh_btn"):
+            fetch_batch_market_data.clear()
             fetch_coin_history.clear()
+            fetch_usd_exchange_rates.clear()
             st.rerun()
 
     def _on_nav_change() -> None:
@@ -382,7 +415,7 @@ def main() -> None:
 
     st.markdown(
         '<div class="cl-footer">'
-        "CryptoLens provides historical market observation for learning and analysis only — "
+        "CryptoLens displays periodic market API updates and historical analytics for learning and market observation — "
         "historical volatility and returns do not predict future performance, and nothing here is financial advice."
         "</div>",
         unsafe_allow_html=True,

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import streamlit as st
 
-from src.analytics import compute_volume_analysis, format_compact_usd
+from src.analytics import compute_volume_analysis, format_compact_money
+from src.market_api import compute_freshness_status
 from src.ui_charts import PLOTLY_CONFIG, build_volume_chart, render_kpi_grid_html
 from src.views.helpers import (
+    get_active_currency,
     load_coin_history_or_error,
+    load_live_market_snapshot,
     render_coin_and_period_controls,
     render_source_strip,
 )
@@ -21,44 +24,58 @@ def render_volume_analysis() -> None:
     )
 
     coin, period_days = render_coin_and_period_controls("volume")
+    currency = get_active_currency()
+
     payload = load_coin_history_or_error(coin["id"])
     if not payload:
         return
 
+    live_snapshot = load_live_market_snapshot()
+    live_coin = (live_snapshot or {}).get("by_id", {}).get(coin["id"], {})
+    live_vol_usd = live_coin.get("total_volume")
+
     try:
-        res = compute_volume_analysis(payload["df"], period_days)
+        res = compute_volume_analysis(
+            payload["df"],
+            period_days,
+            fx_rate=currency["rate"],
+            live_volume_usd=live_vol_usd,
+        )
     except ValueError as exc:
         st.error(str(exc))
         return
 
     render_source_strip(
-        payload["source"],
-        payload["updated_at"],
-        f"{res['start_date'].strftime('%b %d, %Y')} – {res['end_date'].strftime('%b %d, %Y')}",
+        source=f"{payload['source']} + Live 24h Volume",
+        updated_at=(live_snapshot or payload).get("provider_updated_at") or payload["updated_at"],
+        date_range=f"{res['start_date'].strftime('%b %d, %Y')} – {res['end_date'].strftime('%b %d, %Y')}",
+        currency_ctx=currency,
+        freshness=compute_freshness_status(live_snapshot or payload),
     )
 
+    sym = currency["symbol"]
     vs_prev = res["vs_prev_7d_pct"]
     vs_avg = res["vs_period_avg_pct"]
     ratio = res["volume_ratio"]
 
     cards = [
         {
-            "title": "Current Daily Volume",
-            "value": format_compact_usd(res["current_volume"]),
+            "title": "Latest 24h Volume" if res["uses_live_volume"] else "Current Daily Volume",
+            "value": format_compact_money(res["current_volume"], symbol=sym, rate=1.0),
             "badge_text": f"{'▲' if vs_avg >= 0 else '▼'} {vs_avg:+.1f}% vs {period_days}D Avg",
             "badge_tone": "pos" if vs_avg >= 0 else "neg",
-            "subtitle": f"Latest day ({res['end_date'].strftime('%b %d, %Y')})",
+            "subtitle": f"API Periodic Live ({currency['code']})" if res["uses_live_volume"] else f"As of {res['end_date'].strftime('%b %d, %Y')}",
         },
         {
             "title": f"{period_days}-Day Average Volume",
-            "value": format_compact_usd(res["average_volume"]),
-            "badge_text": "Period Baseline",
+            "value": format_compact_money(res["average_volume"], symbol=sym, rate=1.0),
+            "badge_text": "Historical Baseline",
             "badge_tone": "neutral",
-            "subtitle": f"Mean daily USD volume ({period_days}D)",
+            "subtitle": f"Mean daily volume ({period_days}D)",
         },
         {
             "title": "Previous 7-Day Average",
-            "value": format_compact_usd(res["previous_7d_avg"]),
+            "value": format_compact_money(res["previous_7d_avg"], symbol=sym, rate=1.0),
             "badge_text": f"{'▲' if vs_prev >= 0 else '▼'} {vs_prev:+.1f}% Change",
             "badge_tone": "pos" if vs_prev >= 0 else "neg",
             "subtitle": "Current volume vs prior 7 days",
@@ -78,8 +95,8 @@ def render_volume_analysis() -> None:
         <div class="cl-callout">
           <strong>Volume Activity Insight:</strong> {res['explanation']}<br>
           <span class="cl-muted">Formula: <code>Volume Ratio = Current Volume / Average Volume</code>.
-          Compared with the previous 7-day average ({format_compact_usd(res['previous_7d_avg'])}),
-          latest daily volume changed by <strong>{vs_prev:+.1f}%</strong>.</span>
+          Compared with the historical previous 7-day average ({format_compact_money(res['previous_7d_avg'], symbol=sym, rate=1.0)}),
+          latest trading volume changed by <strong>{vs_prev:+.1f}%</strong>.</span>
         </div>
         """,
         unsafe_allow_html=True,
@@ -87,7 +104,7 @@ def render_volume_analysis() -> None:
 
     with st.container(border=True):
         st.markdown(
-            f'<p class="cl-card-title">{coin["name"]} ({coin["symbol"]}) — {period_days}-Day Trading Volume</p>'
+            f'<p class="cl-card-title">{coin["name"]} ({coin["symbol"]}) — {period_days}-Day Trading Volume ({currency["code"]})</p>'
             '<p class="cl-card-desc">Blue bars highlight days when trading volume exceeded the period average.</p>',
             unsafe_allow_html=True,
         )
@@ -95,5 +112,6 @@ def render_volume_analysis() -> None:
             res["series_df"],
             average_volume=res["average_volume"],
             previous_7d_avg=res["previous_7d_avg"],
+            currency_symbol=sym,
         )
         st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)

@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import streamlit as st
 
-from src.analytics import compute_coin_comparison, format_usd
+from src.analytics import compute_coin_comparison, format_money
 from src.config import COINS_BY_ID, DEFAULT_PERIOD, PERIOD_OPTIONS, POPULAR_COINS
+from src.market_api import compute_freshness_status
 from src.ui_charts import (
     PLOTLY_CONFIG,
     build_comparison_chart,
     render_comparison_cards_html,
 )
-from src.views.helpers import load_coin_history_or_error, render_source_strip
+from src.views.helpers import (
+    get_active_currency,
+    load_coin_history_or_error,
+    load_live_market_snapshot,
+    render_source_strip,
+)
 
 
 def render_coin_comparison() -> None:
@@ -21,6 +27,7 @@ def render_coin_comparison() -> None:
         unsafe_allow_html=True,
     )
 
+    currency = get_active_currency()
     coin_ids = [c["id"] for c in POPULAR_COINS]
     default_a = st.session_state.get("compare_coin_a", st.session_state.get("selected_coin_id", "bitcoin"))
     if default_a not in COINS_BY_ID:
@@ -76,6 +83,11 @@ def render_coin_comparison() -> None:
     if not payload_b:
         return
 
+    live_snapshot = load_live_market_snapshot()
+    by_id = (live_snapshot or {}).get("by_id", {})
+    live_a_usd = by_id.get(coin_a_id, {}).get("current_price")
+    live_b_usd = by_id.get(coin_b_id, {}).get("current_price")
+
     try:
         res = compute_coin_comparison(
             payload_a["df"],
@@ -83,31 +95,35 @@ def render_coin_comparison() -> None:
             meta_a["symbol"],
             meta_b["symbol"],
             int(period_days),
+            fx_rate=currency["rate"],
+            live_price_a_usd=live_a_usd,
+            live_price_b_usd=live_b_usd,
         )
     except ValueError as exc:
         st.error(str(exc))
         return
 
     render_source_strip(
-        f"{payload_a['source']} & {payload_b['source']}"
-        if payload_a["source"] != payload_b["source"]
-        else payload_a["source"],
-        payload_a["updated_at"],
-        f"Aligned {res['start_date'].strftime('%b %d, %Y')} – {res['end_date'].strftime('%b %d, %Y')}",
+        source=f"{payload_a['source']} + Live Batch Prices",
+        updated_at=(live_snapshot or payload_a).get("provider_updated_at") or payload_a["updated_at"],
+        date_range=f"Aligned {res['start_date'].strftime('%b %d, %Y')} – {res['end_date'].strftime('%b %d, %Y')}",
+        currency_ctx=currency,
+        freshness=compute_freshness_status(live_snapshot or payload_a),
     )
 
+    sym = currency["symbol"]
     st.markdown(
         render_comparison_cards_html(
             coin_a={
                 "label": f"Coin A: {meta_a['name']} ({meta_a['symbol']})",
-                "start_price": format_usd(res["starting_price_a"]),
-                "current_price": format_usd(res["current_price_a"]),
+                "start_price": format_money(res["starting_price_a"], symbol=sym, rate=1.0),
+                "current_price": format_money(res["current_price_a"], symbol=sym, rate=1.0),
                 "pct_change": res["pct_change_a"],
             },
             coin_b={
                 "label": f"Coin B: {meta_b['name']} ({meta_b['symbol']})",
-                "start_price": format_usd(res["starting_price_b"]),
-                "current_price": format_usd(res["current_price_b"]),
+                "start_price": format_money(res["starting_price_b"], symbol=sym, rate=1.0),
+                "current_price": format_money(res["current_price_b"], symbol=sym, rate=1.0),
                 "pct_change": res["pct_change_b"],
             },
             period_days=int(period_days),
@@ -135,8 +151,8 @@ def render_coin_comparison() -> None:
         f"""
         <div class="cl-callout">
           {summary_msg}<br>
-          <span class="cl-muted">Why normalize? Even when coins trade at very different prices (for example, $85,000 vs. $0.30),
-          starting both at <strong>0.00%</strong> on {res['start_date'].strftime('%b %d, %Y')} makes their percentage gains easy to compare.</span>
+          <span class="cl-muted">Why normalize? Even when coins trade at very different prices,
+          starting both at <strong>0.00%</strong> on {res['start_date'].strftime('%b %d, %Y')} makes their percentage gains easy to compare ({currency['code']}).</span>
         </div>
         """,
         unsafe_allow_html=True,
@@ -152,5 +168,6 @@ def render_coin_comparison() -> None:
             res["merged_df"],
             label_a=f"{meta_a['name']} ({meta_a['symbol']})",
             label_b=f"{meta_b['name']} ({meta_b['symbol']})",
+            currency_symbol=sym,
         )
         st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)

@@ -1,39 +1,122 @@
-"""Section 1: Market Overview — What is happening in the cryptocurrency market?"""
+"""Section 1: Market Overview — Live Market Prices, Sparklines, Auto-Refresh & Wishlist."""
 
 from __future__ import annotations
 
 import html
 import streamlit as st
 
-from src.analytics import format_compact_usd, format_usd
-from src.market_api import MarketAPIError, fetch_market_overview
-from src.ui_charts import render_kpi_grid_html
-from src.views.helpers import render_source_strip, sync_coin_selection
+from src.analytics import format_compact_money, format_money
+from src.config import AUTO_REFRESH_SECONDS
+from src.market_api import compute_freshness_status, fetch_batch_market_data
+from src.ui_charts import render_kpi_grid_html, render_sparkline_svg
+from src.views.helpers import (
+    get_active_currency,
+    get_cached_wishlist,
+    load_live_market_snapshot,
+    render_source_strip,
+    sync_coin_selection,
+    toggle_wishlist_item,
+)
 
 
-def render_market_overview() -> None:
-    st.markdown('<h2 class="cl-sec-title">Market Overview</h2>', unsafe_allow_html=True)
-    st.markdown(
-        '<p class="cl-sec-question">What is happening in the cryptocurrency market?</p>',
-        unsafe_allow_html=True,
-    )
+def _render_coin_card(
+    coin: dict,
+    currency: dict,
+    is_watched: bool,
+    key_prefix: str,
+) -> None:
+    chg = float(coin.get("price_change_percentage_24h") or 0.0)
+    is_up = chg >= 0
+    badge_cls = "cl-badge-pos" if is_up else "cl-badge-neg"
+    arrow = "▲" if is_up else "▼"
+    rank_txt = f"#{coin['market_cap_rank']}" if coin.get("market_cap_rank") else "—"
 
-    try:
-        data = fetch_market_overview()
-    except MarketAPIError as exc:
-        st.error(str(exc))
-        if st.button("Retry Market Overview", key="retry_mkt_overview"):
-            fetch_market_overview.clear()
-            st.rerun()
+    sym = currency["symbol"]
+    rate = currency["rate"]
+    price_txt = format_money(coin.get("current_price"), symbol=sym, rate=rate)
+    mcap_txt = format_compact_money(coin.get("market_cap"), symbol=sym, rate=rate)
+    vol_txt = format_compact_money(coin.get("total_volume"), symbol=sym, rate=rate)
+    spark_svg = render_sparkline_svg(coin.get("sparkline_7d"), is_positive=is_up)
+
+    with st.container(border=True):
+        c_left, c_perf, c_stats, c_spark, c_act = st.columns([1.8, 1.15, 1.55, 1.1, 1.25])
+        with c_left:
+            st.markdown(
+                f"<div class='cl-row-main'>"
+                f"<span class='cl-rank'>{html.escape(str(rank_txt))}</span> "
+                f"<strong>{html.escape(coin['name'])}</strong> "
+                f"<span class='cl-sym'>{html.escape(coin['symbol'])}</span>"
+                f"</div>"
+                f"<div class='cl-row-price'>{html.escape(price_txt)}</div>",
+                unsafe_allow_html=True,
+            )
+        with c_perf:
+            st.markdown(
+                f"<div class='cl-row-label'>24h Change</div>"
+                f"<span class='cl-kpi-badge {badge_cls}'>{arrow} {chg:+.2f}%</span>",
+                unsafe_allow_html=True,
+            )
+        with c_stats:
+            st.markdown(
+                f"<div class='cl-row-label'>Market Cap / 24h Vol</div>"
+                f"<div class='cl-row-meta'>{html.escape(mcap_txt)} · {html.escape(vol_txt)}</div>",
+                unsafe_allow_html=True,
+            )
+        with c_spark:
+            st.markdown(
+                f"<div class='cl-row-label'>7D Mini Chart</div>{spark_svg}",
+                unsafe_allow_html=True,
+            )
+        with c_act:
+            b_star, b_go = st.columns([1, 1.7])
+            star_label = "★" if is_watched else "☆"
+            if b_star.button(
+                star_label,
+                key=f"{key_prefix}_star_{coin['id']}",
+                help="Add/Remove from Wishlist",
+                width="stretch",
+            ):
+                added = toggle_wishlist_item(coin["id"], coin["symbol"], coin["name"])
+                st.toast(f"{'Added' if added else 'Removed'} {coin['symbol']} {'to' if added else 'from'} Wishlist.")
+                st.rerun()
+            if b_go.button("Analyze", key=f"{key_prefix}_go_{coin['id']}", width="stretch"):
+                sync_coin_selection(coin["id"])
+                st.session_state["_nav_target"] = "Price Analysis"
+                st.rerun()
+
+
+def _render_live_market_body(
+    search_q: str,
+    sort_by: str,
+    sort_order: str,
+) -> None:
+    currency = get_active_currency()
+    wishlist = get_cached_wishlist()
+    wishlist_ids = tuple(item["coin_id"] for item in wishlist)
+    watched_set = set(wishlist_ids)
+
+    payload = load_live_market_snapshot(extra_ids=wishlist_ids)
+    if not payload:
         return
 
-    coins = data["coins"]
-    render_source_strip(data["source"], data["updated_at"])
+    coins = payload["coins"]
+    by_id = payload["by_id"]
+    freshness = compute_freshness_status(payload)
 
-    # Quick top highlights for BTC, ETH, SOL, and best 24h mover
-    by_id = {c["id"]: c for c in coins}
+    render_source_strip(
+        source=payload["source"],
+        updated_at=payload.get("provider_updated_at") or payload["updated_at"],
+        currency_ctx=currency,
+        freshness=freshness,
+    )
+    if payload.get("api_error"):
+        st.warning(f"Live refresh issue: {payload['api_error']} — showing previous snapshot.")
+
+    sym = currency["symbol"]
+    rate = currency["rate"]
+
+    # Highlight KPIs (BTC, ETH, SOL, Top 24h Mover)
     best_coin = max(coins, key=lambda c: c["price_change_percentage_24h"])
-
     highlight_cards = []
     for cid in ("bitcoin", "ethereum", "solana"):
         c = by_id.get(cid)
@@ -44,10 +127,10 @@ def render_market_overview() -> None:
         highlight_cards.append(
             {
                 "title": f"{c['name']} ({c['symbol']})",
-                "value": format_usd(c["current_price"]),
+                "value": format_money(c["current_price"], symbol=sym, rate=rate),
                 "badge_text": f"{'▲' if is_up else '▼'} {chg:+.2f}% (24h)",
                 "badge_tone": "pos" if is_up else "neg",
-                "subtitle": f"24h Vol: {format_compact_usd(c['total_volume'])}",
+                "subtitle": f"24h Vol: {format_compact_money(c['total_volume'], symbol=sym, rate=rate)}",
             }
         )
 
@@ -58,35 +141,31 @@ def render_market_overview() -> None:
             "value": f"{best_coin['name']} ({best_coin['symbol']})",
             "badge_text": f"{'▲' if best_chg >= 0 else '▼'} {best_chg:+.2f}% (24h)",
             "badge_tone": "pos" if best_chg >= 0 else "neg",
-            "subtitle": f"Price: {format_usd(best_coin['current_price'])}",
+            "subtitle": f"Price: {format_money(best_coin['current_price'], symbol=sym, rate=rate)}",
         }
     )
 
     st.markdown(render_kpi_grid_html(highlight_cards), unsafe_allow_html=True)
     st.write("")
 
-    # Search, Sort & Coin Selection Controls (instant client-side filtering — zero extra API calls)
-    ctrl1, ctrl2, ctrl3 = st.columns([1.6, 1.2, 1.2])
-    with ctrl1:
-        search_q = st.text_input(
-            "Search Cryptocurrency",
-            placeholder="Search by name or symbol (e.g., BTC, Solana)...",
-            key="overview_search",
-        ).strip().lower()
-    with ctrl2:
-        sort_by = st.selectbox(
-            "Sort By",
-            options=["Market Rank", "Current Price", "24h % Change", "24h Volume", "Market Cap"],
-            key="overview_sort",
+    # Live Wishlist Panel (reuses the exact same single batch response — zero extra API calls!)
+    if wishlist:
+        st.markdown(
+            f'<div class="cl-subsection-head">★ Live Wishlist ({len(wishlist)})</div>',
+            unsafe_allow_html=True,
         )
-    with ctrl3:
-        sort_order = st.segmented_control(
-            "Order",
-            options=["Descending", "Ascending"],
-            default="Ascending" if sort_by == "Market Rank" else "Descending",
-            key="overview_order",
-        ) or "Descending"
+        for item in wishlist:
+            live_coin = by_id.get(item["coin_id"])
+            if live_coin:
+                _render_coin_card(
+                    live_coin,
+                    currency=currency,
+                    is_watched=True,
+                    key_prefix="wl",
+                )
+        st.write("")
 
+    # Filtered & Sorted Market List
     filtered = [
         c
         for c in coins
@@ -105,44 +184,69 @@ def render_market_overview() -> None:
     filtered.sort(key=sort_keys[sort_by], reverse=(sort_order == "Descending"))
 
     if not filtered:
-        st.info("No popular cryptocurrencies matched your search.")
+        st.info("No supported cryptocurrencies matched your search.")
         return
 
-    # Responsive Fintech Market List + Quick Select into Analysis
+    st.markdown(
+        f'<div class="cl-subsection-head">Live Market Prices ({len(filtered)})</div>',
+        unsafe_allow_html=True,
+    )
     for coin in filtered:
-        chg = coin["price_change_percentage_24h"]
-        is_up = chg >= 0
-        badge_cls = "cl-badge-pos" if is_up else "cl-badge-neg"
-        arrow = "▲" if is_up else "▼"
-        rank_txt = f"#{coin['market_cap_rank']}" if coin.get("market_cap_rank") else "—"
-        mcap_txt = format_compact_usd(coin.get("market_cap"))
+        _render_coin_card(
+            coin,
+            currency=currency,
+            is_watched=coin["id"] in watched_set,
+            key_prefix="ov",
+        )
 
-        with st.container(border=True):
-            c_left, c_mid, c_right, c_btn = st.columns([2.0, 1.4, 1.7, 1.1])
-            with c_left:
-                st.markdown(
-                    f"<div class='cl-row-main'>"
-                    f"<span class='cl-rank'>{html.escape(str(rank_txt))}</span> "
-                    f"<strong>{html.escape(coin['name'])}</strong> "
-                    f"<span class='cl-sym'>{html.escape(coin['symbol'])}</span>"
-                    f"</div>"
-                    f"<div class='cl-row-price'>{html.escape(format_usd(coin['current_price']))}</div>",
-                    unsafe_allow_html=True,
-                )
-            with c_mid:
-                st.markdown(
-                    f"<div class='cl-row-label'>24h Change</div>"
-                    f"<span class='cl-kpi-badge {badge_cls}'>{arrow} {chg:+.2f}%</span>",
-                    unsafe_allow_html=True,
-                )
-            with c_right:
-                st.markdown(
-                    f"<div class='cl-row-label'>Market Cap / 24h Vol</div>"
-                    f"<div class='cl-row-meta'>{html.escape(mcap_txt)} · {html.escape(format_compact_usd(coin['total_volume']))}</div>",
-                    unsafe_allow_html=True,
-                )
-            with c_btn:
-                if st.button("Analyze", key=f"ov_analyze_{coin['id']}", width="stretch"):
-                    sync_coin_selection(coin["id"])
-                    st.session_state["_nav_target"] = "Price Analysis"
-                    st.rerun()
+
+@st.fragment(run_every=AUTO_REFRESH_SECONDS)
+def _auto_refreshing_market_fragment(
+    search_q: str,
+    sort_by: str,
+    sort_order: str,
+) -> None:
+    _render_live_market_body(search_q, sort_by, sort_order)
+
+
+def render_market_overview() -> None:
+    head_l, head_r = st.columns([3.0, 1.2])
+    with head_l:
+        st.markdown('<h2 class="cl-sec-title">Market Overview</h2>', unsafe_allow_html=True)
+        st.markdown(
+            '<p class="cl-sec-question">What is happening in the cryptocurrency market?</p>',
+            unsafe_allow_html=True,
+        )
+    with head_r:
+        auto_refresh = st.toggle(
+            f"Auto-Refresh ({AUTO_REFRESH_SECONDS}s)",
+            value=True,
+            key="overview_auto_refresh",
+        )
+
+    # Search & Sort controls outside fragment so typing doesn't race periodic fragment ticks
+    ctrl1, ctrl2, ctrl3 = st.columns([1.6, 1.2, 1.2])
+    with ctrl1:
+        search_q = st.text_input(
+            "Search Cryptocurrency",
+            placeholder="Search by name or symbol (e.g., BTC, Tether, SOL)...",
+            key="overview_search",
+        ).strip().lower()
+    with ctrl2:
+        sort_by = st.selectbox(
+            "Sort By",
+            options=["Market Rank", "Current Price", "24h % Change", "24h Volume", "Market Cap"],
+            key="overview_sort",
+        )
+    with ctrl3:
+        sort_order = st.segmented_control(
+            "Order",
+            options=["Descending", "Ascending"],
+            default="Ascending" if sort_by == "Market Rank" else "Descending",
+            key="overview_order",
+        ) or "Descending"
+
+    if auto_refresh:
+        _auto_refreshing_market_fragment(search_q, sort_by, sort_order)
+    else:
+        _render_live_market_body(search_q, sort_by, sort_order)

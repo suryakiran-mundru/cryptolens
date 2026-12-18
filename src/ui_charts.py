@@ -1,4 +1,4 @@
-"""Dark fintech UI card renderers and lightweight Plotly chart builders for CryptoLens."""
+"""Dark fintech UI card renderers, inline SVG sparklines, and lightweight Plotly chart builders."""
 
 from __future__ import annotations
 
@@ -19,6 +19,40 @@ _ACCENT_CYAN = "#38BDF8"
 _GREEN = "#10B981"
 _RED = "#EF4444"
 _AMBER = "#F59E0B"
+
+
+def render_sparkline_svg(prices: list[float] | None, is_positive: bool | None = None) -> str:
+    """Lightweight inline SVG 7-day mini price chart (zero Plotly overhead per card)."""
+    if not prices or len(prices) < 2:
+        return '<span class="cl-muted">7D chart unavailable</span>'
+
+    pts = [float(p) for p in prices if p is not None]
+    if len(pts) < 2:
+        return '<span class="cl-muted">7D chart unavailable</span>'
+
+    # Downsample to <= 28 points for fast, clean DOM rendering
+    if len(pts) > 28:
+        step = max(1, len(pts) // 28)
+        pts = pts[::step] + [pts[-1]]
+
+    mn, mx = min(pts), max(pts)
+    span = mx - mn or 1.0
+    w, h = 112, 30
+    coords: list[str] = []
+    for i, val in enumerate(pts):
+        x = (i / (len(pts) - 1)) * w
+        y = h - 4 - ((val - mn) / span) * (h - 8)
+        coords.append(f"{x:.1f},{y:.1f}")
+
+    up = (pts[-1] >= pts[0]) if is_positive is None else is_positive
+    stroke = _GREEN if up else _RED
+    return (
+        f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
+        f'xmlns="http://www.w3.org/2000/svg" role="img" aria-label="7-day price trend">'
+        f'<polyline fill="none" stroke="{stroke}" stroke-width="2" '
+        f'stroke-linecap="round" stroke-linejoin="round" points="{" ".join(coords)}" />'
+        "</svg>"
+    )
 
 
 def render_kpi_grid_html(cards: list[dict[str, str]]) -> str:
@@ -76,7 +110,12 @@ def render_comparison_cards_html(
     )
 
 
-def _base_layout(height: int, y_title: str, y_prefix: str = "", y_suffix: str = "") -> dict[str, Any]:
+def _base_layout(
+    height: int,
+    y_title: str,
+    y_prefix: str = "",
+    y_suffix: str = "",
+) -> dict[str, Any]:
     return dict(
         height=height,
         margin=dict(l=8, r=8, t=34, b=8),
@@ -111,23 +150,30 @@ def _base_layout(height: int, y_title: str, y_prefix: str = "", y_suffix: str = 
     )
 
 
-def build_price_chart(series_df: pd.DataFrame, coin_name: str, is_positive: bool) -> go.Figure:
-    """Interactive historical price line chart."""
+def build_price_chart(
+    series_df: pd.DataFrame,
+    coin_name: str,
+    is_positive: bool,
+    currency_symbol: str = "$",
+) -> go.Figure:
+    """Interactive historical price line chart in the selected currency."""
     line_color = _GREEN if is_positive else _RED
     fill_color = "rgba(16, 185, 129, 0.10)" if is_positive else "rgba(239, 68, 68, 0.10)"
 
-    prices = series_df["close_usd"].astype(float)
+    y_col = "close_converted" if "close_converted" in series_df.columns else "close_usd"
+    prices = series_df[y_col].astype(float)
     y_min = float(prices.min())
     y_max = float(prices.max())
     pad = (y_max - y_min) * 0.12 or y_max * 0.05
 
+    safe_sym = html.escape(currency_symbol)
     fig = go.Figure()
     fig.add_trace(
         go.Scatter(
             x=series_df["trade_date"],
             y=prices,
             mode="lines+markers",
-            name=f"{coin_name} Price (USD)",
+            name=f"{coin_name} Price",
             line=dict(color=line_color, width=2.6),
             marker=dict(size=5),
             fill="tozeroy",
@@ -135,12 +181,12 @@ def build_price_chart(series_df: pd.DataFrame, coin_name: str, is_positive: bool
             customdata=series_df["pct_from_start"],
             hovertemplate=(
                 "<b>%{x}</b><br>"
-                "Price: $%{y:,.4f} (%{customdata:+.2f}%)"
+                f"Price: {safe_sym}%{{y:,.4f}} (%{{customdata:+.2f}}%)"
                 "<extra></extra>"
             ),
         )
     )
-    layout = _base_layout(height=320, y_title="Price (USD)", y_prefix="$")
+    layout = _base_layout(height=320, y_title=f"Price ({currency_symbol.strip()})", y_prefix=currency_symbol)
     layout["yaxis"]["range"] = [max(0.0, y_min - pad), y_max + pad]
     layout["showlegend"] = False
     fig.update_layout(**layout)
@@ -148,7 +194,7 @@ def build_price_chart(series_df: pd.DataFrame, coin_name: str, is_positive: bool
 
 
 def build_daily_returns_chart(series_df: pd.DataFrame) -> go.Figure:
-    """Interactive bar chart of daily percentage returns (green positive, red negative)."""
+    """Interactive bar chart of daily percentage returns."""
     df_ret = series_df.dropna(subset=["daily_return_pct"])
     returns = df_ret["daily_return_pct"].astype(float)
     colors = [_GREEN if r >= 0 else _RED for r in returns]
@@ -196,22 +242,27 @@ def build_fluctuation_chart(series_df: pd.DataFrame) -> go.Figure:
 
 
 def build_volume_chart(
-    series_df: pd.DataFrame, average_volume: float, previous_7d_avg: float
+    series_df: pd.DataFrame,
+    average_volume: float,
+    previous_7d_avg: float,
+    currency_symbol: str = "$",
 ) -> go.Figure:
-    """Interactive bar chart of daily trading volume (USD) with period and 7D averages."""
+    """Interactive bar chart of daily trading volume in the selected currency."""
+    y_col = "volume_converted" if "volume_converted" in series_df.columns else "volume_usd"
     colors = [
         _ACCENT_BLUE if bool(above) else "rgba(148, 163, 184, 0.42)"
         for above in series_df["above_avg"]
     ]
+    safe_sym = html.escape(currency_symbol)
 
     fig = go.Figure()
     fig.add_trace(
         go.Bar(
             x=series_df["trade_date"],
-            y=series_df["volume_usd"],
-            name="Daily Trading Volume (USD)",
+            y=series_df[y_col],
+            name="Daily Trading Volume",
             marker_color=colors,
-            hovertemplate="<b>%{x}</b><br>Volume: $%{y:,.0f}<extra></extra>",
+            hovertemplate=f"<b>%{{x}}</b><br>Volume: {safe_sym}%{{y:,.0f}}<extra></extra>",
         )
     )
 
@@ -223,7 +274,7 @@ def build_volume_chart(
             mode="lines",
             name="Period Average",
             line=dict(color=_ACCENT_CYAN, width=2.2, dash="dash"),
-            hovertemplate="<b>Period Avg: $%{y:,.0f}</b><extra></extra>",
+            hovertemplate=f"<b>Period Avg: {safe_sym}%{{y:,.0f}}</b><extra></extra>",
         )
     )
     fig.add_trace(
@@ -233,19 +284,30 @@ def build_volume_chart(
             mode="lines",
             name="Previous 7-Day Average",
             line=dict(color=_AMBER, width=2.0, dash="dot"),
-            hovertemplate="<b>Previous 7D Avg: $%{y:,.0f}</b><extra></extra>",
+            hovertemplate=f"<b>Previous 7D Avg: {safe_sym}%{{y:,.0f}}</b><extra></extra>",
         )
     )
 
-    layout = _base_layout(height=330, y_title="Trading Volume (USD)", y_prefix="$")
+    layout = _base_layout(
+        height=330,
+        y_title=f"Trading Volume ({currency_symbol.strip()})",
+        y_prefix=currency_symbol,
+    )
     fig.update_layout(**layout)
     return fig
 
 
 def build_comparison_chart(
-    merged_df: pd.DataFrame, label_a: str, label_b: str
+    merged_df: pd.DataFrame,
+    label_a: str,
+    label_b: str,
+    currency_symbol: str = "$",
 ) -> go.Figure:
     """Interactive normalized percentage comparison chart starting both coins at 0.00%."""
+    col_a = "close_converted_a" if "close_converted_a" in merged_df.columns else "close_usd_a"
+    col_b = "close_converted_b" if "close_converted_b" in merged_df.columns else "close_usd_b"
+    safe_sym = html.escape(currency_symbol)
+
     fig = go.Figure()
     fig.add_trace(
         go.Scatter(
@@ -255,10 +317,10 @@ def build_comparison_chart(
             name=label_a,
             line=dict(color=_ACCENT_CYAN, width=2.8),
             marker=dict(size=5),
-            customdata=merged_df["close_usd_a"],
+            customdata=merged_df[col_a],
             hovertemplate=(
                 f"<b>{html.escape(label_a)}</b>: %{{y:+.2f}}% "
-                "($%{customdata:,.4f})<extra></extra>"
+                f"({safe_sym}%{{customdata:,.4f}})<extra></extra>"
             ),
         )
     )
@@ -270,10 +332,10 @@ def build_comparison_chart(
             name=label_b,
             line=dict(color=_ACCENT_BLUE, width=2.8),
             marker=dict(size=5),
-            customdata=merged_df["close_usd_b"],
+            customdata=merged_df[col_b],
             hovertemplate=(
                 f"<b>{html.escape(label_b)}</b>: %{{y:+.2f}}% "
-                "($%{customdata:,.4f})<extra></extra>"
+                f"({safe_sym}%{{customdata:,.4f}})<extra></extra>"
             ),
         )
     )

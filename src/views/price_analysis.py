@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import streamlit as st
 
-from src.analytics import compute_price_analysis, format_usd
+from src.analytics import compute_price_analysis, format_money
+from src.market_api import compute_freshness_status
 from src.ui_charts import PLOTLY_CONFIG, build_price_chart, render_kpi_grid_html
 from src.views.helpers import (
+    get_active_currency,
+    get_cached_wishlist,
     load_coin_history_or_error,
+    load_live_market_snapshot,
     render_coin_and_period_controls,
     render_source_strip,
+    toggle_wishlist_item,
 )
 
 
@@ -21,56 +26,83 @@ def render_price_analysis() -> None:
     )
 
     coin, period_days = render_coin_and_period_controls("price")
+    currency = get_active_currency()
+
+    # Load historical daily series + cached batch live price
     payload = load_coin_history_or_error(coin["id"])
     if not payload:
         return
 
+    live_snapshot = load_live_market_snapshot()
+    live_coin = (live_snapshot or {}).get("by_id", {}).get(coin["id"], {})
+    live_price_usd = live_coin.get("current_price")
+
     try:
-        res = compute_price_analysis(payload["df"], period_days)
+        res = compute_price_analysis(
+            payload["df"],
+            period_days,
+            fx_rate=currency["rate"],
+            live_price_usd=live_price_usd,
+        )
     except ValueError as exc:
         st.error(str(exc))
         return
 
+    freshness = compute_freshness_status(live_snapshot or payload)
     render_source_strip(
-        payload["source"],
-        payload["updated_at"],
-        f"{res['start_date'].strftime('%b %d, %Y')} – {res['end_date'].strftime('%b %d, %Y')}",
+        source=f"{payload['source']} + Live Batch Price",
+        updated_at=(live_snapshot or payload).get("provider_updated_at") or payload["updated_at"],
+        date_range=f"{res['start_date'].strftime('%b %d, %Y')} – {res['end_date'].strftime('%b %d, %Y')}",
+        currency_ctx=currency,
+        freshness=freshness,
     )
 
+    # Quick Wishlist toggle for active coin
+    wishlist_ids = {i["coin_id"] for i in get_cached_wishlist()}
+    is_watched = coin["id"] in wishlist_ids
+    if st.button(
+        f"{'★ Saved in Wishlist' if is_watched else '☆ Add to Wishlist'} ({coin['symbol']})",
+        key=f"price_wl_{coin['id']}",
+    ):
+        added = toggle_wishlist_item(coin["id"], coin["symbol"], coin["name"])
+        st.toast(f"{'Added' if added else 'Removed'} {coin['symbol']} {'to' if added else 'from'} Wishlist.")
+        st.rerun()
+
+    sym = currency["symbol"]
     pct = res["percentage_change"]
-    delta_usd = res["price_change_usd"]
+    delta_val = res["price_change"]
     is_up = pct >= 0
     arrow = "▲" if is_up else "▼"
-    sign = "+" if delta_usd >= 0 else "-"
+    sign = "+" if delta_val >= 0 else "-"
 
     cards = [
         {
-            "title": "Current Price",
-            "value": format_usd(res["current_price"]),
-            "badge_text": f"As of {res['end_date'].strftime('%b %d, %Y')}",
+            "title": "Latest Market Price" if res["uses_live_price"] else "Latest Daily Price",
+            "value": format_money(res["current_price"], symbol=sym, rate=1.0),
+            "badge_text": "API Periodic Live" if res["uses_live_price"] else f"As of {res['end_date'].strftime('%b %d, %Y')}",
             "badge_tone": "neutral",
-            "subtitle": f"{coin['name']} ({coin['symbol']})",
+            "subtitle": f"{coin['name']} ({coin['symbol']}) in {currency['code']}",
         },
         {
             "title": f"{period_days}-Day Percentage Change",
             "value": f"{pct:+.2f}%",
-            "badge_text": f"{arrow} {sign}{format_usd(abs(delta_usd))}",
+            "badge_text": f"{arrow} {sign}{format_money(abs(delta_val), symbol=sym, rate=1.0)}",
             "badge_tone": "pos" if is_up else "neg",
-            "subtitle": f"From {format_usd(res['starting_price'])} on {res['start_date'].strftime('%b %d')}",
+            "subtitle": f"From {format_money(res['starting_price'], symbol=sym, rate=1.0)} on {res['start_date'].strftime('%b %d')}",
         },
         {
             "title": f"{period_days}-Day High",
-            "value": format_usd(res["highest_price"]),
+            "value": format_money(res["highest_price"], symbol=sym, rate=1.0),
             "badge_text": "Period Peak",
             "badge_tone": "pos",
-            "subtitle": "Highest closing price in period",
+            "subtitle": f"Highest price in {period_days}D window",
         },
         {
             "title": f"{period_days}-Day Low",
-            "value": format_usd(res["lowest_price"]),
+            "value": format_money(res["lowest_price"], symbol=sym, rate=1.0),
             "badge_text": "Period Floor",
             "badge_tone": "neg",
-            "subtitle": "Lowest closing price in period",
+            "subtitle": f"Lowest price in {period_days}D window",
         },
     ]
     st.markdown(render_kpi_grid_html(cards), unsafe_allow_html=True)
@@ -78,9 +110,14 @@ def render_price_analysis() -> None:
 
     with st.container(border=True):
         st.markdown(
-            f'<p class="cl-card-title">{coin["name"]} ({coin["symbol"]}) — {period_days}-Day Historical Price</p>'
-            f'<p class="cl-card-desc">Starting Price: {format_usd(res["starting_price"])} → Current Price: {format_usd(res["current_price"])} ({pct:+.2f}%)</p>',
+            f'<p class="cl-card-title">{coin["name"]} ({coin["symbol"]}) — {period_days}-Day Price History ({currency["code"]})</p>'
+            f'<p class="cl-card-desc">Starting Price: {format_money(res["starting_price"], symbol=sym, rate=1.0)} → Latest Price: {format_money(res["current_price"], symbol=sym, rate=1.0)} ({pct:+.2f}%)</p>',
             unsafe_allow_html=True,
         )
-        fig = build_price_chart(res["series_df"], coin["name"], is_up)
+        fig = build_price_chart(
+            res["series_df"],
+            coin["name"],
+            is_up,
+            currency_symbol=sym,
+        )
         st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
