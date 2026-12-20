@@ -213,21 +213,28 @@ def _render_live_market_fragment(search_q: str) -> None:
             }
             rows.sort(key=key_map[sort_by], reverse=(sort_order == "Descending"))
 
-        # Clean Table Header matching reference screenshot
+        # Clean Table Header aligned with row columns
         price_col_label = f"Price ({currency['code']})"
-        st.markdown(
-            f"""
-            <div class="cl-tbl-head">
-              <span>#</span>
-              <span>Asset</span>
-              <span>{html.escape(price_col_label)}</span>
-              <span class="cl-hide-mobile">01h %</span>
-              <span>24h %</span>
-              <span class="cl-hide-mobile">07d %</span>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        hdr_cols, hdr_act = st.columns([6.2, 1.1])
+        with hdr_cols:
+            st.markdown(
+                f"""
+                <div class="cl-tbl-head">
+                  <span>#</span>
+                  <span>Asset</span>
+                  <span>{html.escape(price_col_label)}</span>
+                  <span class="cl-hide-mobile">01h %</span>
+                  <span>24h %</span>
+                  <span class="cl-hide-mobile">07d %</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with hdr_act:
+            st.markdown(
+                '<div class="cl-tbl-head" style="grid-template-columns:1fr;text-align:center;"><span>Actions</span></div>',
+                unsafe_allow_html=True,
+            )
 
         if not rows:
             st.info("No matching coins in the table — use a search suggestion above to analyze directly.")
