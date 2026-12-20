@@ -1,4 +1,4 @@
-"""Clean dark-fintech Login, Registration, and Guest access view for CryptoLens."""
+"""Clean light-fintech Login, Registration, and Guest access view for CryptoLens."""
 
 from __future__ import annotations
 
@@ -39,15 +39,15 @@ def _complete_login(user: dict, remember: bool) -> None:
 
 
 def render_login_page() -> None:
-    """Render centered dark-fintech Sign In / Create Account / Guest card."""
-    _, center, _ = st.columns([1, 1.8, 1])
+    """Render centered light-fintech Sign In / Create Account / Guest card."""
+    _, center, _ = st.columns([1, 1.75, 1])
     with center:
         st.markdown(
             f"""
             <div style="text-align:center;margin-bottom:1.1rem;">
-              <div class="cl-logo" style="margin:0 auto 0.6rem auto;width:48px;height:48px;font-size:1.25rem;">CL</div>
-              <h1 class="cl-title" style="font-size:1.9rem;">{APP_NAME}</h1>
-              <p class="cl-tagline">{APP_TAGLINE}</p>
+              <div class="cl-brand-icon" style="margin:0 auto 0.6rem auto;width:48px;height:48px;font-size:1.25rem;border-radius:14px;">◐</div>
+              <h1 style="margin:0;font-size:1.85rem;font-weight:800;color:#0F172A;letter-spacing:-0.02em;">{APP_NAME}</h1>
+              <p style="margin:0.2rem 0 0 0;font-size:0.9rem;color:#64748B;">{APP_TAGLINE}</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -91,7 +91,7 @@ def render_login_page() -> None:
                     st.rerun()
 
                 st.caption(
-                    "Sign in to sync your Wishlist across sessions, or continue as a Guest to explore live market analytics immediately."
+                    "Sign in to sync your Watchlist across sessions, or continue as a Guest to explore live market data."
                 )
 
         with tab_signup:

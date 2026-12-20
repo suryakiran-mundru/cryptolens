@@ -1,8 +1,9 @@
-"""Dark fintech UI card renderers, coin logos, inline SVG sparklines, and Plotly charts."""
+"""Clean light fintech UI card renderers, coin logos, area sparklines, and Plotly charts."""
 
 from __future__ import annotations
 
 import html
+import uuid
 from typing import Any
 
 import pandas as pd
@@ -11,14 +12,14 @@ import plotly.graph_objects as go
 PLOTLY_CONFIG = {"displayModeBar": False, "responsive": True}
 
 _BG_TRANSPARENT = "rgba(0,0,0,0)"
-_GRID_COLOR = "rgba(148, 163, 184, 0.14)"
-_TEXT_LIGHT = "#F8FAFC"
-_TEXT_MUTED = "#94A3B8"
-_ACCENT_BLUE = "#3B82F6"
-_ACCENT_CYAN = "#38BDF8"
+_GRID_COLOR = "#E2E8F0"
+_TEXT_DARK = "#0F172A"
+_TEXT_MUTED = "#64748B"
+_ACCENT_BLUE = "#2563EB"
+_ACCENT_CYAN = "#0284C7"
 _GREEN = "#10B981"
 _RED = "#EF4444"
-_AMBER = "#F59E0B"
+_AMBER = "#D97706"
 
 
 def render_coin_logo_html(
@@ -33,8 +34,8 @@ def render_coin_logo_html(
     fallback_svg = (
         f"data:image/svg+xml;utf8,"
         f"<svg xmlns='http://www.w3.org/2000/svg' width='{size}' height='{size}' viewBox='0 0 32 32'>"
-        f"<circle cx='16' cy='16' r='16' fill='%231E293B'/>"
-        f"<text x='16' y='20' text-anchor='middle' font-size='11' font-family='Arial' font-weight='bold' fill='%2338BDF8'>{safe_sym[:3]}</text>"
+        f"<circle cx='16' cy='16' r='16' fill='%23EFF6FF'/>"
+        f"<text x='16' y='20' text-anchor='middle' font-size='11' font-family='Arial' font-weight='bold' fill='%232563EB'>{safe_sym[:3]}</text>"
         f"</svg>"
     )
     src = html.escape(logo_url) if logo_url else fallback_svg
@@ -43,18 +44,24 @@ def render_coin_logo_html(
         f'loading="lazy" '
         f'onerror="this.onerror=null;this.src=\'{fallback_svg}\';" '
         f'style="width:{size}px;height:{size}px;border-radius:50%;object-fit:cover;'
-        f'vertical-align:middle;flex-shrink:0;background:#1E293B;border:1px solid rgba(148,163,184,0.22);" />'
+        f'vertical-align:middle;flex-shrink:0;background:#F1F5F9;border:1px solid #E2E8F0;" />'
     )
 
 
-def render_sparkline_svg(prices: list[float] | None, is_positive: bool | None = None) -> str:
-    """Lightweight inline SVG 7-day mini price chart."""
+def render_sparkline_svg(
+    prices: list[float] | None,
+    is_positive: bool | None = None,
+    width: int = 220,
+    height: int = 64,
+    fill_area: bool = True,
+) -> str:
+    """Lightweight inline SVG 7-day price chart with soft gradient fill beneath the line."""
     if not prices or len(prices) < 2:
-        return '<span class="cl-muted">7D chart unavailable</span>'
+        return '<span class="cl-muted">Chart unavailable</span>'
 
     pts = [float(p) for p in prices if p is not None]
     if len(pts) < 2:
-        return '<span class="cl-muted">7D chart unavailable</span>'
+        return '<span class="cl-muted">Chart unavailable</span>'
 
     if len(pts) > 28:
         step = max(1, len(pts) // 28)
@@ -62,22 +69,51 @@ def render_sparkline_svg(prices: list[float] | None, is_positive: bool | None = 
 
     mn, mx = min(pts), max(pts)
     span = mx - mn or 1.0
-    w, h = 112, 30
     coords: list[str] = []
     for i, val in enumerate(pts):
-        x = (i / (len(pts) - 1)) * w
-        y = h - 4 - ((val - mn) / span) * (h - 8)
+        x = (i / (len(pts) - 1)) * width
+        y = height - 6 - ((val - mn) / span) * (height - 12)
         coords.append(f"{x:.1f},{y:.1f}")
 
     up = (pts[-1] >= pts[0]) if is_positive is None else is_positive
     stroke = _GREEN if up else _RED
+    grad_id = f"sp_{uuid.uuid4().hex[:8]}"
+    poly_pts = " ".join(coords)
+
+    area_markup = ""
+    if fill_area:
+        area_pts = f"0,{height} {poly_pts} {width},{height}"
+        area_markup = (
+            f'<defs>'
+            f'<linearGradient id="{grad_id}" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0%" stop-color="{stroke}" stop-opacity="0.24"/>'
+            f'<stop offset="100%" stop-color="{stroke}" stop-opacity="0.01"/>'
+            f'</linearGradient>'
+            f'</defs>'
+            f'<polygon points="{area_pts}" fill="url(#{grad_id})" />'
+        )
+
     return (
-        f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" '
-        f'xmlns="http://www.w3.org/2000/svg" role="img" aria-label="7-day price trend">'
+        f'<svg viewBox="0 0 {width} {height}" '
+        f'style="width:100%;height:{height}px;display:block;" '
+        f'preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg" '
+        f'role="img" aria-label="7-day price trend">'
+        f'{area_markup}'
         f'<polyline fill="none" stroke="{stroke}" stroke-width="2" '
-        f'stroke-linecap="round" stroke-linejoin="round" points="{" ".join(coords)}" />'
+        f'stroke-linecap="round" stroke-linejoin="round" points="{poly_pts}" />'
         "</svg>"
     )
+
+
+def render_pct_pill_html(pct: float | None) -> str:
+    """Render soft green/red trend pill (`↗ 1.45%` or `↘ 1.84%`) matching reference UI."""
+    if pct is None:
+        return '<span class="cl-pill cl-pill-neutral">—</span>'
+    val = float(pct)
+    is_up = val >= 0
+    cls = "cl-pill-pos" if is_up else "cl-pill-neg"
+    arrow = "↗" if is_up else "↘"
+    return f'<span class="cl-pill {cls}">{arrow} {abs(val):.2f}%</span>'
 
 
 def render_kpi_grid_html(cards: list[dict[str, str]]) -> str:
@@ -85,10 +121,10 @@ def render_kpi_grid_html(cards: list[dict[str, str]]) -> str:
     parts: list[str] = ['<div class="cl-kpi-grid">']
     for c in cards:
         tone_class = {
-            "pos": "cl-badge-pos",
-            "neg": "cl-badge-neg",
-            "neutral": "cl-badge-neutral",
-        }.get(c.get("badge_tone", "neutral"), "cl-badge-neutral")
+            "pos": "cl-pill-pos",
+            "neg": "cl-pill-neg",
+            "neutral": "cl-pill-neutral",
+        }.get(c.get("badge_tone", "neutral"), "cl-pill-neutral")
 
         logo_html = ""
         if c.get("logo") or c.get("symbol"):
@@ -101,7 +137,7 @@ def render_kpi_grid_html(cards: list[dict[str, str]]) -> str:
             f'<div class="cl-kpi-title" style="display:flex;align-items:center;gap:6px;">'
             f'{logo_html}<span>{html.escape(c["title"])}</span></div>'
             f'<div class="cl-kpi-value">{html.escape(c["value"])}</div>'
-            f'<div class="cl-kpi-badge {tone_class}">{html.escape(c["badge_text"])}</div>'
+            f'<div class="cl-pill {tone_class}">{html.escape(c["badge_text"])}</div>'
             f'<div class="cl-kpi-sub">{html.escape(c["subtitle"])}</div>'
             "</div>"
         )
@@ -120,8 +156,8 @@ def render_comparison_cards_html(
     )
 
     def _card(coin: dict[str, Any], border_color: str) -> str:
-        tone = "cl-badge-pos" if coin["pct_change"] >= 0 else "cl-badge-neg"
-        arrow = "▲" if coin["pct_change"] >= 0 else "▼"
+        tone = "cl-pill-pos" if coin["pct_change"] >= 0 else "cl-pill-neg"
+        arrow = "↗" if coin["pct_change"] >= 0 else "↘"
         logo_html = render_coin_logo_html(
             coin.get("logo"),
             coin.get("symbol", ""),
@@ -133,7 +169,7 @@ def render_comparison_cards_html(
             '<div class="cl-cmp-head">'
             f'<span class="cl-cmp-name" style="display:flex;align-items:center;gap:8px;">'
             f'{logo_html}<span>{html.escape(coin["label"])}</span></span>'
-            f'<span class="cl-kpi-badge {tone}">{arrow} {coin["pct_change"]:+.2f}%</span>'
+            f'<span class="cl-pill {tone}">{arrow} {coin["pct_change"]:+.2f}%</span>'
             "</div>"
             '<div class="cl-cmp-rows">'
             f'<div><span>Starting Price</span><strong>{html.escape(coin["start_price"])}</strong></div>'
@@ -146,8 +182,8 @@ def render_comparison_cards_html(
 
     return (
         '<div class="cl-cmp-grid">'
-        + _card(coin_a, _ACCENT_CYAN)
-        + _card(coin_b, _ACCENT_BLUE)
+        + _card(coin_a, _ACCENT_BLUE)
+        + _card(coin_b, _ACCENT_CYAN)
         + "</div>"
     )
 
@@ -165,7 +201,7 @@ def _base_layout(
         dragmode=False,
         paper_bgcolor=_BG_TRANSPARENT,
         plot_bgcolor=_BG_TRANSPARENT,
-        font=dict(color=_TEXT_LIGHT, size=12),
+        font=dict(color=_TEXT_DARK, size=12),
         legend=dict(
             orientation="h",
             yanchor="bottom",
@@ -269,10 +305,10 @@ def build_fluctuation_chart(series_df: pd.DataFrame) -> go.Figure:
             y=fluct,
             mode="lines+markers",
             name="Deviation from Period Mean (%)",
-            line=dict(color=_ACCENT_CYAN, width=2.4),
+            line=dict(color=_ACCENT_BLUE, width=2.4),
             marker=dict(size=5),
             fill="tozeroy",
-            fillcolor="rgba(56, 189, 248, 0.10)",
+            fillcolor="rgba(37, 99, 235, 0.08)",
             hovertemplate="<b>%{x}</b><br>Vs Period Mean: %{y:+.2f}%<extra></extra>",
         )
     )
@@ -292,7 +328,7 @@ def build_volume_chart(
     """Interactive bar chart of daily trading volume in the selected currency."""
     y_col = "volume_converted" if "volume_converted" in series_df.columns else "volume_usd"
     colors = [
-        _ACCENT_BLUE if bool(above) else "rgba(148, 163, 184, 0.42)"
+        _ACCENT_BLUE if bool(above) else "#CBD5E1"
         for above in series_df["above_avg"]
     ]
     safe_sym = html.escape(currency_symbol)
@@ -357,7 +393,7 @@ def build_comparison_chart(
             y=merged_df["pct_a"],
             mode="lines+markers",
             name=label_a,
-            line=dict(color=_ACCENT_CYAN, width=2.8),
+            line=dict(color=_ACCENT_BLUE, width=2.8),
             marker=dict(size=5),
             customdata=merged_df[col_a],
             hovertemplate=(
@@ -372,7 +408,7 @@ def build_comparison_chart(
             y=merged_df["pct_b"],
             mode="lines+markers",
             name=label_b,
-            line=dict(color=_ACCENT_BLUE, width=2.8),
+            line=dict(color=_GREEN, width=2.8),
             marker=dict(size=5),
             customdata=merged_df[col_b],
             hovertemplate=(

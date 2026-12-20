@@ -69,7 +69,9 @@ def _fetch_one_coinbase_stat(idx_and_coin: tuple[int, dict[str, str]]) -> dict[s
             "image": coin.get("logo", ""),
             "market_cap_rank": idx,
             "current_price": last_p,
+            "price_change_percentage_1h": None,
             "price_change_percentage_24h": chg_24h,
+            "price_change_percentage_7d": None,
             "market_cap": None,
             "total_volume": vol_units * last_p,
             "sparkline_7d": [],
@@ -136,7 +138,7 @@ def fetch_batch_market_data(coin_ids: tuple[str, ...]) -> dict[str, Any]:
                 "per_page": max(len(unique_ids), 20),
                 "page": 1,
                 "sparkline": "true",
-                "price_change_percentage": "24h",
+                "price_change_percentage": "1h,24h,7d",
             },
             headers=_coingecko_headers(),
             timeout=API_TIMEOUT_SECONDS,
@@ -163,8 +165,20 @@ def fetch_batch_market_data(coin_ids: tuple[str, ...]) -> dict[str, Any]:
                             "image": logo_url,
                             "market_cap_rank": c.get("market_cap_rank"),
                             "current_price": float(c.get("current_price") or 0),
+                            "price_change_percentage_1h": (
+                                float(c["price_change_percentage_1h_in_currency"])
+                                if c.get("price_change_percentage_1h_in_currency") is not None
+                                else None
+                            ),
                             "price_change_percentage_24h": float(
-                                c.get("price_change_percentage_24h") or 0
+                                c.get("price_change_percentage_24h_in_currency")
+                                if c.get("price_change_percentage_24h_in_currency") is not None
+                                else (c.get("price_change_percentage_24h") or 0)
+                            ),
+                            "price_change_percentage_7d": (
+                                float(c["price_change_percentage_7d_in_currency"])
+                                if c.get("price_change_percentage_7d_in_currency") is not None
+                                else None
                             ),
                             "market_cap": (
                                 float(c["market_cap"])
@@ -205,6 +219,27 @@ def fetch_market_overview(extra_ids: tuple[str, ...] = ()) -> dict[str, Any]:
     """Fetch POPULAR_COINS plus any extra Wishlist / selected coin IDs in one batch."""
     all_ids = tuple(dict.fromkeys([c["id"] for c in POPULAR_COINS] + list(extra_ids)))
     return fetch_batch_market_data(all_ids)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_trending_coin_ids() -> list[str]:
+    """Fetch trending coin IDs from CoinGecko (only called when Trending tab is opened)."""
+    try:
+        resp = _HTTP.get(
+            f"{COINGECKO_BASE}/search/trending",
+            headers=_coingecko_headers(),
+            timeout=API_TIMEOUT_SECONDS,
+        )
+        if resp.status_code == 200:
+            payload = resp.json()
+            ids = [
+                str(entry.get("item", {}).get("id", ""))
+                for entry in payload.get("coins", [])
+            ]
+            return [cid for cid in ids if cid]
+    except requests.RequestException:
+        pass
+    return []
 
 
 @st.cache_data(ttl=SEARCH_CACHE_TTL_SECONDS, show_spinner=False)

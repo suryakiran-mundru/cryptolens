@@ -293,8 +293,8 @@ def render_selected_coin_header(coin: dict[str, str], live_coin: dict[str, Any] 
     logo_html = render_coin_logo_html(logo, coin["symbol"], coin["name"], size=30)
     st.markdown(
         f'<div style="display:flex;align-items:center;gap:10px;margin:0.15rem 0 0.55rem 0;">'
-        f'{logo_html}<span style="font-size:1.08rem;font-weight:700;color:#F8FAFC;">'
-        f'{coin["name"]} <span style="color:#94A3B8;font-weight:600;">({coin["symbol"]})</span>'
+        f'{logo_html}<span style="font-size:1.1rem;font-weight:700;color:#0F172A;">'
+        f'{coin["name"]} <span style="color:#64748B;font-weight:600;">({coin["symbol"]})</span>'
         f'</span></div>',
         unsafe_allow_html=True,
     )
