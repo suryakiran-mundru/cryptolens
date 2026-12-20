@@ -1,4 +1,4 @@
-"""Section 1: Market Overview — Live Market Prices, Sparklines, Auto-Refresh & Wishlist."""
+"""Section 1: Market Overview — Live Prices, Logos, Search Suggestions, Sparklines & Wishlist."""
 
 from __future__ import annotations
 
@@ -6,13 +6,14 @@ import html
 import streamlit as st
 
 from src.analytics import format_compact_money, format_money
-from src.config import AUTO_REFRESH_SECONDS
-from src.market_api import compute_freshness_status, fetch_batch_market_data
-from src.ui_charts import render_kpi_grid_html, render_sparkline_svg
+from src.config import AUTO_REFRESH_SECONDS, COINS_BY_ID
+from src.market_api import compute_freshness_status, search_cryptocurrencies
+from src.ui_charts import render_coin_logo_html, render_kpi_grid_html, render_sparkline_svg
 from src.views.helpers import (
     get_active_currency,
     get_cached_wishlist,
     load_live_market_snapshot,
+    register_dynamic_coin,
     render_source_strip,
     sync_coin_selection,
     toggle_wishlist_item,
@@ -38,16 +39,23 @@ def _render_coin_card(
     vol_txt = format_compact_money(coin.get("total_volume"), symbol=sym, rate=rate)
     spark_svg = render_sparkline_svg(coin.get("sparkline_7d"), is_positive=is_up)
 
+    logo_url = coin.get("image") or COINS_BY_ID.get(coin["id"], {}).get("logo", "")
+    logo_html = render_coin_logo_html(logo_url, coin["symbol"], coin["name"], size=30)
+
     with st.container(border=True):
-        c_left, c_perf, c_stats, c_spark, c_act = st.columns([1.8, 1.15, 1.55, 1.1, 1.25])
+        c_left, c_perf, c_stats, c_spark, c_act = st.columns([1.9, 1.1, 1.5, 1.1, 1.25])
         with c_left:
             st.markdown(
+                f"<div style='display:flex;align-items:center;gap:10px;'>"
+                f"{logo_html}"
+                f"<div>"
                 f"<div class='cl-row-main'>"
                 f"<span class='cl-rank'>{html.escape(str(rank_txt))}</span> "
                 f"<strong>{html.escape(coin['name'])}</strong> "
                 f"<span class='cl-sym'>{html.escape(coin['symbol'])}</span>"
                 f"</div>"
-                f"<div class='cl-row-price'>{html.escape(price_txt)}</div>",
+                f"<div class='cl-row-price'>{html.escape(price_txt)}</div>"
+                f"</div></div>",
                 unsafe_allow_html=True,
             )
         with c_perf:
@@ -80,7 +88,54 @@ def _render_coin_card(
                 st.toast(f"{'Added' if added else 'Removed'} {coin['symbol']} {'to' if added else 'from'} Wishlist.")
                 st.rerun()
             if b_go.button("Analyze", key=f"{key_prefix}_go_{coin['id']}", width="stretch"):
+                register_dynamic_coin(coin["id"], coin["name"], coin["symbol"], logo_url)
                 sync_coin_selection(coin["id"])
+                st.session_state["_nav_target"] = "Price Analysis"
+                st.rerun()
+
+
+def _render_search_suggestions(search_q: str) -> None:
+    """Display interactive cryptocurrency search suggestions with logos."""
+    if not search_q:
+        return
+    suggestions = search_cryptocurrencies(search_q, limit=4)
+    if not suggestions:
+        return
+
+    st.markdown(
+        '<div class="cl-row-label" style="margin-bottom:0.35rem;">Search Suggestions — Click to open or analyze:</div>',
+        unsafe_allow_html=True,
+    )
+    cols = st.columns(len(suggestions))
+    for col, sug in zip(cols, suggestions):
+        with col:
+            logo_html = render_coin_logo_html(
+                sug.get("thumb"), sug["symbol"], sug["name"], size=22
+            )
+            rank_str = f"#{sug['market_cap_rank']}" if sug.get("market_cap_rank") else "Coin"
+            st.markdown(
+                f"<div style='display:flex;align-items:center;gap:8px;padding:6px 10px;"
+                f"background:#0F172A;border:1px solid rgba(56,189,248,0.25);border-radius:10px 10px 0 0;'>"
+                f"{logo_html}"
+                f"<div style='min-width:0;'>"
+                f"<div style='font-size:0.84rem;font-weight:700;color:#F8FAFC;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'>"
+                f"{html.escape(sug['name'])}</div>"
+                f"<div style='font-size:0.72rem;color:#94A3B8;'>{html.escape(sug['symbol'])} · {html.escape(str(rank_str))}</div>"
+                f"</div></div>",
+                unsafe_allow_html=True,
+            )
+            if st.button(
+                f"Analyze {sug['symbol']}",
+                key=f"sug_btn_{sug['id']}",
+                width="stretch",
+            ):
+                register_dynamic_coin(
+                    sug["id"],
+                    sug["name"],
+                    sug["symbol"],
+                    sug.get("thumb", ""),
+                )
+                sync_coin_selection(sug["id"])
                 st.session_state["_nav_target"] = "Price Analysis"
                 st.rerun()
 
@@ -115,7 +170,7 @@ def _render_live_market_body(
     sym = currency["symbol"]
     rate = currency["rate"]
 
-    # Highlight KPIs (BTC, ETH, SOL, Top 24h Mover)
+    # Highlight KPIs with official logos (BTC, ETH, SOL, Top 24h Mover)
     best_coin = max(coins, key=lambda c: c["price_change_percentage_24h"])
     highlight_cards = []
     for cid in ("bitcoin", "ethereum", "solana"):
@@ -127,6 +182,8 @@ def _render_live_market_body(
         highlight_cards.append(
             {
                 "title": f"{c['name']} ({c['symbol']})",
+                "symbol": c["symbol"],
+                "logo": c.get("image") or COINS_BY_ID.get(cid, {}).get("logo", ""),
                 "value": format_money(c["current_price"], symbol=sym, rate=rate),
                 "badge_text": f"{'▲' if is_up else '▼'} {chg:+.2f}% (24h)",
                 "badge_tone": "pos" if is_up else "neg",
@@ -137,8 +194,10 @@ def _render_live_market_body(
     best_chg = best_coin["price_change_percentage_24h"]
     highlight_cards.append(
         {
-            "title": "Top 24h Mover",
-            "value": f"{best_coin['name']} ({best_coin['symbol']})",
+            "title": f"Top Mover · {best_coin['symbol']}",
+            "symbol": best_coin["symbol"],
+            "logo": best_coin.get("image") or COINS_BY_ID.get(best_coin["id"], {}).get("logo", ""),
+            "value": f"{best_coin['name']}",
             "badge_text": f"{'▲' if best_chg >= 0 else '▼'} {best_chg:+.2f}% (24h)",
             "badge_tone": "pos" if best_chg >= 0 else "neg",
             "subtitle": f"Price: {format_money(best_coin['current_price'], symbol=sym, rate=rate)}",
@@ -148,7 +207,7 @@ def _render_live_market_body(
     st.markdown(render_kpi_grid_html(highlight_cards), unsafe_allow_html=True)
     st.write("")
 
-    # Live Wishlist Panel (reuses the exact same single batch response — zero extra API calls!)
+    # Live Wishlist Panel
     if wishlist:
         st.markdown(
             f'<div class="cl-subsection-head">★ Live Wishlist ({len(wishlist)})</div>',
@@ -172,6 +231,7 @@ def _render_live_market_body(
         if not search_q
         or search_q in c["name"].lower()
         or search_q in c["symbol"].lower()
+        or search_q in c["id"].lower()
     ]
 
     sort_keys = {
@@ -184,7 +244,9 @@ def _render_live_market_body(
     filtered.sort(key=sort_keys[sort_by], reverse=(sort_order == "Descending"))
 
     if not filtered:
-        st.info("No supported cryptocurrencies matched your search.")
+        st.info(
+            "No coins in the default market list matched your search — click any **Search Suggestion** above to analyze it directly."
+        )
         return
 
     st.markdown(
@@ -224,12 +286,11 @@ def render_market_overview() -> None:
             key="overview_auto_refresh",
         )
 
-    # Search & Sort controls outside fragment so typing doesn't race periodic fragment ticks
     ctrl1, ctrl2, ctrl3 = st.columns([1.6, 1.2, 1.2])
     with ctrl1:
         search_q = st.text_input(
             "Search Cryptocurrency",
-            placeholder="Search by name or symbol (e.g., BTC, Tether, SOL)...",
+            placeholder="Search by name or symbol (e.g., Bitcoin, SOL, Pepe)...",
             key="overview_search",
         ).strip().lower()
     with ctrl2:
@@ -245,6 +306,8 @@ def render_market_overview() -> None:
             default="Ascending" if sort_by == "Market Rank" else "Descending",
             key="overview_order",
         ) or "Descending"
+
+    _render_search_suggestions(search_q)
 
     if auto_refresh:
         _auto_refreshing_market_fragment(search_q, sort_by, sort_order)

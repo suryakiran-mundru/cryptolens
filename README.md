@@ -4,23 +4,20 @@
 
 CryptoLens is a fast, beginner-friendly, dark-fintech cryptocurrency analytics dashboard built with **Python**, **Streamlit**, **Pandas**, **NumPy**, and **Plotly**.
 
-## Core Sections
+## Core Features
 
-1. **Market Overview** — *What is happening in the cryptocurrency market?*
-   Live prices, 24h percentage changes, market capitalization, 24h trading volume, search, and sorting for popular coins (`BTC`, `ETH`, `SOL`, `BNB`, `XRP`, `DOGE`, `ADA`, `AVAX`, `LINK`, `DOT`).
-2. **Price Analysis** — *How has the cryptocurrency price changed?*
-   7-day and 30-day historical price charts with starting price, current price, highest/lowest price, and automatic percentage change calculations.
-3. **Volatility Analysis** — *How much has the cryptocurrency price fluctuated?*
-   Daily returns, historical volatility (standard deviation of daily returns), daily return bar chart, price fluctuation chart, and plain-English interpretation.
-4. **Volume Analysis** — *How active is cryptocurrency trading?*
-   Daily trading volume chart, period average, comparison with the previous 7-day average, and `Volume Ratio = Current Volume / Average Volume`.
-5. **Coin Comparison** — *Which of the two cryptocurrencies performed better during the selected period?*
-   Compares two coins normalized to **0.00%** on the exact same starting date so relative performance is clear across any price scale.
-
-## Performance & Architecture
-
-- Uses `@st.cache_data` (`120s` for market overview, `300s` for coin history) to eliminate duplicate API calls across reruns and section switches.
-- Loads only the curated coin data needed by the active section with strict HTTP timeouts (`8s`), automatic CoinGecko -> Coinbase Exchange live fallback, and optional PostgreSQL/SQLite historical backup (`src/database.py`).
+- **Login, Registration & Guest Access** (`src/views/auth_view.py`, `src/auth.py`):
+  `bcrypt`-hashed accounts, 14-day Remember-Me sessions, user-scoped Wishlist persistence, and instant Guest access.
+- **1. Market Overview** — *What is happening in the cryptocurrency market?*
+  Live batched prices, official coin logos, 24h changes, market capitalization, 24h volume, 7-day SVG mini sparklines, interactive cryptocurrency search suggestions, multi-currency conversion (`USD`, `INR`, and 83+ currencies), and `60s` `@st.fragment` auto-refresh.
+- **2. Price Analysis** — *How has the cryptocurrency price changed?*
+  `7 Days`, `30 Days`, and `Custom` date-range historical price chart, starting price, latest price, high/low, and automatic percentage change.
+- **3. Volatility Analysis** — *How much has the cryptocurrency price fluctuated?*
+  Daily returns, historical volatility (standard deviation of daily returns), daily return & price fluctuation charts, and beginner-friendly interpretation.
+- **4. Volume Analysis** — *How active is cryptocurrency trading?*
+  Daily trading volume bar chart, period average, comparison with the previous 7-day average, and `Volume Ratio = Current Volume / Average Volume`.
+- **5. Coin Comparison** — *Which of the two cryptocurrencies performed better during the selected period?*
+  Compares Coin A and Coin B across `7 Days`, `30 Days`, or a `Custom` date range, normalized to `0.00%` on the exact same starting date.
 
 ## Run Locally
 
@@ -36,7 +33,3 @@ Run tests:
 ```bash
 python -m unittest discover -s tests -v
 ```
-
-## Deploy on Streamlit Community Cloud
-
-Push to GitHub and deploy `app.py` on [share.streamlit.io](https://share.streamlit.io/). Optionally set `DATABASE_URL` (Render PostgreSQL) or `COINGECKO_API_KEY` in **Secrets**.

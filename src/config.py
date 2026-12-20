@@ -5,7 +5,7 @@ from __future__ import annotations
 APP_NAME = "CryptoLens"
 APP_TAGLINE = "Understand Cryptocurrency Market Behavior."
 
-# Curated popular cryptocurrencies (single batch API request; no market-wide bloat)
+# Curated popular cryptocurrencies with verified logos (single batch API request)
 POPULAR_COINS: list[dict[str, str]] = [
     {
         "id": "bitcoin",
@@ -13,6 +13,7 @@ POPULAR_COINS: list[dict[str, str]] = [
         "name": "Bitcoin",
         "coinbase_product_id": "BTC-USD",
         "color": "#38BDF8",
+        "logo": "https://assets.coingecko.com/coins/images/1/small/bitcoin.png",
     },
     {
         "id": "ethereum",
@@ -20,6 +21,7 @@ POPULAR_COINS: list[dict[str, str]] = [
         "name": "Ethereum",
         "coinbase_product_id": "ETH-USD",
         "color": "#60A5FA",
+        "logo": "https://assets.coingecko.com/coins/images/279/small/ethereum.png",
     },
     {
         "id": "tether",
@@ -27,6 +29,7 @@ POPULAR_COINS: list[dict[str, str]] = [
         "name": "Tether",
         "coinbase_product_id": "USDT-USD",
         "color": "#10B981",
+        "logo": "https://assets.coingecko.com/coins/images/325/small/Tether.png",
     },
     {
         "id": "solana",
@@ -34,6 +37,7 @@ POPULAR_COINS: list[dict[str, str]] = [
         "name": "Solana",
         "coinbase_product_id": "SOL-USD",
         "color": "#22D3EE",
+        "logo": "https://assets.coingecko.com/coins/images/4128/small/solana.png",
     },
     {
         "id": "binancecoin",
@@ -41,6 +45,7 @@ POPULAR_COINS: list[dict[str, str]] = [
         "name": "BNB",
         "coinbase_product_id": "",
         "color": "#F59E0B",
+        "logo": "https://assets.coingecko.com/coins/images/825/small/bnb-icon2_2x.png",
     },
     {
         "id": "ripple",
@@ -48,6 +53,7 @@ POPULAR_COINS: list[dict[str, str]] = [
         "name": "XRP",
         "coinbase_product_id": "XRP-USD",
         "color": "#818CF8",
+        "logo": "https://assets.coingecko.com/coins/images/44/small/xrp-symbol-white-128.png",
     },
     {
         "id": "dogecoin",
@@ -55,6 +61,7 @@ POPULAR_COINS: list[dict[str, str]] = [
         "name": "Dogecoin",
         "coinbase_product_id": "DOGE-USD",
         "color": "#FBBF24",
+        "logo": "https://assets.coingecko.com/coins/images/5/small/dogecoin.png",
     },
     {
         "id": "cardano",
@@ -62,6 +69,7 @@ POPULAR_COINS: list[dict[str, str]] = [
         "name": "Cardano",
         "coinbase_product_id": "ADA-USD",
         "color": "#3B82F6",
+        "logo": "https://assets.coingecko.com/coins/images/975/small/cardano.png",
     },
     {
         "id": "avalanche-2",
@@ -69,6 +77,7 @@ POPULAR_COINS: list[dict[str, str]] = [
         "name": "Avalanche",
         "coinbase_product_id": "AVAX-USD",
         "color": "#F43F5E",
+        "logo": "https://assets.coingecko.com/coins/images/12559/small/Avalanche_Circle_RedWhite_Trans.png",
     },
     {
         "id": "chainlink",
@@ -76,6 +85,7 @@ POPULAR_COINS: list[dict[str, str]] = [
         "name": "Chainlink",
         "coinbase_product_id": "LINK-USD",
         "color": "#0EA5E9",
+        "logo": "https://assets.coingecko.com/coins/images/877/small/chainlink-new-logo.png",
     },
     {
         "id": "polkadot",
@@ -83,13 +93,13 @@ POPULAR_COINS: list[dict[str, str]] = [
         "name": "Polkadot",
         "coinbase_product_id": "DOT-USD",
         "color": "#EC4899",
+        "logo": "https://assets.coingecko.com/coins/images/12171/small/polkadot.png",
     },
 ]
 
 COINS_BY_ID: dict[str, dict[str, str]] = {c["id"]: c for c in POPULAR_COINS}
 COINS_BY_SYMBOL: dict[str, dict[str, str]] = {c["symbol"]: c for c in POPULAR_COINS}
 
-# Legacy alias preserved
 COINS = {
     sym: {
         "symbol": c["symbol"],
@@ -101,7 +111,6 @@ COINS = {
     if c["coinbase_product_id"]
 }
 
-# Supported display currencies (USD & INR prioritized first, followed by all requested currencies)
 SUPPORTED_CURRENCIES: dict[str, tuple[str, str]] = {
     "USD": ("US Dollar", "$"),
     "INR": ("Indian Rupee", "₹"),
@@ -191,12 +200,15 @@ SUPPORTED_CURRENCIES: dict[str, tuple[str, str]] = {
 }
 
 PERIOD_OPTIONS = [7, 30]
+PERIOD_MODE_OPTIONS = ["7 Days", "30 Days", "Custom"]
 DEFAULT_PERIOD = 30
-HISTORY_LOOKBACK_DAYS = 38  # 30-day window + 7-day baseline for previous 7-day volume average
+HISTORY_LOOKBACK_DAYS = 38
+MAX_CUSTOM_LOOKBACK_DAYS = 365
 FETCH_LOOKBACK_DAYS = HISTORY_LOOKBACK_DAYS
 
 MARKET_CACHE_TTL_SECONDS = 45
 HISTORY_CACHE_TTL_SECONDS = 300
+SEARCH_CACHE_TTL_SECONDS = 300
 FX_CACHE_TTL_SECONDS = 1800
 AUTO_REFRESH_SECONDS = 60
 FRESHNESS_THRESHOLD_SECONDS = 180

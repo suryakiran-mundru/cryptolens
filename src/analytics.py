@@ -1,4 +1,4 @@
-"""Vectorized Pandas & NumPy market analytics calculations with FX currency support."""
+"""Vectorized Pandas & NumPy market analytics calculations with custom date-range and FX support."""
 
 from __future__ import annotations
 
@@ -34,9 +34,27 @@ def _prepare_sorted_history(df: pd.DataFrame) -> pd.DataFrame:
     return work
 
 
-def slice_window(df: pd.DataFrame, period_days: int) -> pd.DataFrame:
-    """Slice historical DataFrame to the requested 7-day or 30-day window."""
+def slice_window(
+    df: pd.DataFrame,
+    period_days: int = 30,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> pd.DataFrame:
+    """Slice historical DataFrame to a 7D/30D window or custom [start_date, end_date] range."""
     work = _prepare_sorted_history(df)
+
+    if start_date is not None and end_date is not None:
+        if start_date >= end_date:
+            raise ValueError("Custom Start Date must be earlier than End Date.")
+        sliced = work[
+            (work["trade_date"] >= start_date) & (work["trade_date"] <= end_date)
+        ].copy()
+        if len(sliced) < 2:
+            raise ValueError(
+                f"Not enough historical records between {start_date} and {end_date}. Try a wider date range."
+            )
+        return sliced.reset_index(drop=True)
+
     latest_date: date = work["trade_date"].iloc[-1]
     cutoff = latest_date - timedelta(days=period_days)
     sliced = work[work["trade_date"] >= cutoff].copy()
@@ -47,14 +65,24 @@ def slice_window(df: pd.DataFrame, period_days: int) -> pd.DataFrame:
 
 def compute_price_analysis(
     df: pd.DataFrame,
-    period_days: int,
+    period_days: int = 30,
     fx_rate: float = 1.0,
     live_price_usd: float | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> dict[str, Any]:
     """Calculate starting price, latest/current price, high, low, and % change in target currency."""
-    window = slice_window(df, period_days)
+    window = slice_window(df, period_days=period_days, start_date=start_date, end_date=end_date)
     prices_usd = window["close_usd"].to_numpy(dtype=float).copy()
-    if live_price_usd is not None and live_price_usd > 0:
+
+    # Apply live price only when the window extends up to the latest available date
+    latest_avail = pd.to_datetime(df["trade_date"]).dt.date.max()
+    use_live = (
+        live_price_usd is not None
+        and live_price_usd > 0
+        and (end_date is None or end_date >= latest_avail)
+    )
+    if use_live:
         prices_usd[-1] = float(live_price_usd)
 
     prices = prices_usd * float(fx_rate)
@@ -72,9 +100,10 @@ def compute_price_analysis(
     )
 
     window["pct_from_start"] = ((prices - starting_price) / starting_price) * 100.0
+    actual_days = max(1, (window["trade_date"].iloc[-1] - window["trade_date"].iloc[0]).days)
 
     return {
-        "period_days": period_days,
+        "period_days": actual_days,
         "start_date": window["trade_date"].iloc[0],
         "end_date": window["trade_date"].iloc[-1],
         "starting_price": starting_price,
@@ -84,7 +113,7 @@ def compute_price_analysis(
         "price_change": price_change,
         "price_change_usd": float(prices_usd[-1] - prices_usd[0]),
         "percentage_change": float(percentage_change),
-        "uses_live_price": bool(live_price_usd is not None and live_price_usd > 0),
+        "uses_live_price": bool(use_live),
         "series_df": window,
     }
 
@@ -112,11 +141,13 @@ def classify_volatility(volatility_pct: float) -> dict[str, str]:
 
 def compute_volatility_analysis(
     df: pd.DataFrame,
-    period_days: int,
+    period_days: int = 30,
     fx_rate: float = 1.0,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> dict[str, Any]:
     """Calculate daily returns, historical volatility (std dev), and price fluctuation series."""
-    window = slice_window(df, period_days)
+    window = slice_window(df, period_days=period_days, start_date=start_date, end_date=end_date)
     prices = window["close_usd"].to_numpy(dtype=float) * float(fx_rate)
 
     daily_returns = np.empty_like(prices)
@@ -136,9 +167,10 @@ def compute_volatility_analysis(
     window["fluctuation_from_mean_pct"] = fluctuation_from_mean_pct
 
     rating = classify_volatility(volatility_pct)
+    actual_days = max(1, (window["trade_date"].iloc[-1] - window["trade_date"].iloc[0]).days)
 
     return {
-        "period_days": period_days,
+        "period_days": actual_days,
         "start_date": window["trade_date"].iloc[0],
         "end_date": window["trade_date"].iloc[-1],
         "volatility_pct": volatility_pct,
@@ -154,21 +186,30 @@ def compute_volatility_analysis(
 
 def compute_volume_analysis(
     df: pd.DataFrame,
-    period_days: int,
+    period_days: int = 30,
     fx_rate: float = 1.0,
     live_volume_usd: float | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> dict[str, Any]:
     """Calculate daily volume, period average, previous 7-day average, and Volume Ratio."""
     full_sorted = _prepare_sorted_history(df)
-    window = slice_window(full_sorted, period_days)
+    window = slice_window(full_sorted, period_days=period_days, start_date=start_date, end_date=end_date)
 
-    if len(window) > period_days:
+    if start_date is None and len(window) > period_days:
         vol_df = window.iloc[-period_days:].copy().reset_index(drop=True)
     else:
         vol_df = window.copy().reset_index(drop=True)
 
+    latest_avail = full_sorted["trade_date"].iloc[-1]
+    use_live = (
+        live_volume_usd is not None
+        and live_volume_usd > 0
+        and (end_date is None or end_date >= latest_avail)
+    )
+
     volumes_usd = vol_df["volume_usd"].to_numpy(dtype=float).copy()
-    if live_volume_usd is not None and live_volume_usd > 0:
+    if use_live:
         volumes_usd[-1] = float(live_volume_usd)
 
     volumes = volumes_usd * float(fx_rate)
@@ -177,14 +218,17 @@ def compute_volume_analysis(
     current_volume = float(volumes[-1])
     average_volume = float(np.mean(volumes)) if len(volumes) > 0 else 0.0
 
-    all_vols = full_sorted["volume_usd"].to_numpy(dtype=float) * float(fx_rate)
-    if len(all_vols) >= 8:
-        prev_7_slice = all_vols[-8:-1]
-    elif len(all_vols) >= 2:
-        prev_7_slice = all_vols[:-1]
-    else:
-        prev_7_slice = all_vols
-    previous_7d_avg = float(np.mean(prev_7_slice)) if len(prev_7_slice) > 0 else 0.0
+    # Previous 7-day average preceding the latest date in the selected window
+    end_pos = int(
+        full_sorted.index[full_sorted["trade_date"] == vol_df["trade_date"].iloc[-1]][0]
+    )
+    prev_start = max(0, end_pos - 7)
+    prev_7_slice = (
+        full_sorted["volume_usd"].iloc[prev_start:end_pos].to_numpy(dtype=float) * float(fx_rate)
+    )
+    if len(prev_7_slice) == 0:
+        prev_7_slice = volumes
+    previous_7d_avg = float(np.mean(prev_7_slice))
 
     volume_ratio = (current_volume / average_volume) if average_volume > 0 else 0.0
     vs_period_avg_pct = (
@@ -198,26 +242,28 @@ def compute_volume_analysis(
         else 0.0
     )
 
+    actual_days = max(1, (vol_df["trade_date"].iloc[-1] - vol_df["trade_date"].iloc[0]).days)
+
     if volume_ratio >= 1.25:
         ratio_explanation = (
-            f"Volume Ratio is {volume_ratio:.2f}x — current trading activity is notably above "
-            f"the {period_days}-day average ({vs_period_avg_pct:+.1f}%), showing stronger market participation."
+            f"Volume Ratio is {volume_ratio:.2f}x — trading activity on the final day is notably above "
+            f"the {actual_days}-day period average ({vs_period_avg_pct:+.1f}%), showing stronger market participation."
         )
     elif volume_ratio >= 0.85:
         ratio_explanation = (
-            f"Volume Ratio is {volume_ratio:.2f}x — current trading activity is close to "
-            f"the {period_days}-day average ({vs_period_avg_pct:+.1f}%)."
+            f"Volume Ratio is {volume_ratio:.2f}x — trading activity is close to "
+            f"the {actual_days}-day period average ({vs_period_avg_pct:+.1f}%)."
         )
     else:
         ratio_explanation = (
-            f"Volume Ratio is {volume_ratio:.2f}x — current trading activity is below "
-            f"the {period_days}-day average ({vs_period_avg_pct:+.1f}%), indicating quieter trading."
+            f"Volume Ratio is {volume_ratio:.2f}x — trading activity is below "
+            f"the {actual_days}-day period average ({vs_period_avg_pct:+.1f}%), indicating quieter trading."
         )
 
     vol_df["above_avg"] = vol_df["volume_converted"] >= average_volume
 
     return {
-        "period_days": period_days,
+        "period_days": actual_days,
         "start_date": vol_df["trade_date"].iloc[0],
         "end_date": vol_df["trade_date"].iloc[-1],
         "current_volume": current_volume,
@@ -227,7 +273,7 @@ def compute_volume_analysis(
         "vs_period_avg_pct": float(vs_period_avg_pct),
         "vs_prev_7d_pct": float(vs_prev_7d_pct),
         "explanation": ratio_explanation,
-        "uses_live_volume": bool(live_volume_usd is not None and live_volume_usd > 0),
+        "uses_live_volume": bool(use_live),
         "series_df": vol_df,
     }
 
@@ -237,14 +283,16 @@ def compute_coin_comparison(
     df_b: pd.DataFrame,
     symbol_a: str,
     symbol_b: str,
-    period_days: int,
+    period_days: int = 30,
     fx_rate: float = 1.0,
     live_price_a_usd: float | None = None,
     live_price_b_usd: float | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> dict[str, Any]:
     """Normalize two coins to 0.00% on the exact same starting date and compare % returns."""
-    win_a = slice_window(df_a, period_days)
-    win_b = slice_window(df_b, period_days)
+    win_a = slice_window(df_a, period_days=period_days, start_date=start_date, end_date=end_date)
+    win_b = slice_window(df_b, period_days=period_days, start_date=start_date, end_date=end_date)
 
     merged = pd.merge(
         win_a[["trade_date", "close_usd"]],
@@ -256,15 +304,26 @@ def compute_coin_comparison(
 
     if len(merged) < 2:
         raise ValueError(
-            f"Not enough overlapping dates to compare {symbol_a} and {symbol_b}."
+            f"Not enough overlapping dates to compare {symbol_a} and {symbol_b} in that period."
         )
 
     merged = merged.reset_index(drop=True)
     prices_a_usd = merged["close_usd_a"].to_numpy(dtype=float).copy()
     prices_b_usd = merged["close_usd_b"].to_numpy(dtype=float).copy()
-    if live_price_a_usd is not None and live_price_a_usd > 0:
+
+    latest_avail_a = pd.to_datetime(df_a["trade_date"]).dt.date.max()
+    latest_avail_b = pd.to_datetime(df_b["trade_date"]).dt.date.max()
+    if (
+        live_price_a_usd is not None
+        and live_price_a_usd > 0
+        and (end_date is None or end_date >= latest_avail_a)
+    ):
         prices_a_usd[-1] = float(live_price_a_usd)
-    if live_price_b_usd is not None and live_price_b_usd > 0:
+    if (
+        live_price_b_usd is not None
+        and live_price_b_usd > 0
+        and (end_date is None or end_date >= latest_avail_b)
+    ):
         prices_b_usd[-1] = float(live_price_b_usd)
 
     prices_a = prices_a_usd * float(fx_rate)
@@ -283,11 +342,12 @@ def compute_coin_comparison(
     pct_change_a = float(merged["pct_a"].iloc[-1])
     pct_change_b = float(merged["pct_b"].iloc[-1])
     spread_pp = pct_change_a - pct_change_b
+    actual_days = max(1, (merged["trade_date"].iloc[-1] - merged["trade_date"].iloc[0]).days)
 
     return {
         "symbol_a": symbol_a,
         "symbol_b": symbol_b,
-        "period_days": period_days,
+        "period_days": actual_days,
         "start_date": merged["trade_date"].iloc[0],
         "end_date": merged["trade_date"].iloc[-1],
         "starting_price_a": start_a,
@@ -311,8 +371,6 @@ def format_money(value: float | None, symbol: str = "$", rate: float = 1.0) -> s
         return f"{symbol}{v:,.5f}"
     if abs(v) < 1 and v != 0:
         return f"{symbol}{v:,.4f}"
-    if abs(v) >= 1000:
-        return f"{symbol}{v:,.2f}"
     return f"{symbol}{v:,.2f}"
 
 

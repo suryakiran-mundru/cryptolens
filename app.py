@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+from src.auth import resolve_remember_session, revoke_remember_session
 from src.config import (
     APP_NAME,
     APP_TAGLINE,
@@ -11,8 +12,14 @@ from src.config import (
     NAV_SECTIONS,
     SUPPORTED_CURRENCIES,
 )
+from src.database import DatabaseError, get_repository
 from src.fx_service import fetch_usd_exchange_rates
-from src.market_api import fetch_batch_market_data, fetch_coin_history
+from src.market_api import (
+    fetch_batch_market_data,
+    fetch_coin_history,
+    search_cryptocurrencies,
+)
+from src.views.auth_view import render_login_page
 from src.views.coin_comparison import render_coin_comparison
 from src.views.market_overview import render_market_overview
 from src.views.price_analysis import render_price_analysis
@@ -333,16 +340,27 @@ st.markdown(
 
 
 def _init_state() -> None:
-    if "active_section" not in st.session_state:
+    if "initialized" not in st.session_state:
+        st.session_state["initialized"] = True
+        st.session_state["user"] = None
+        st.session_state["is_guest"] = False
+        st.session_state["show_login_page"] = False
         st.session_state["active_section"] = NAV_SECTIONS[0]
-    if "main_nav" not in st.session_state:
         st.session_state["main_nav"] = st.session_state["active_section"]
-    if "selected_coin_id" not in st.session_state:
         st.session_state["selected_coin_id"] = "bitcoin"
-    if "selected_period_days" not in st.session_state:
         st.session_state["selected_period_days"] = DEFAULT_PERIOD
-    if "currency_code" not in st.session_state:
         st.session_state["currency_code"] = "USD"
+
+    # Restore Remember-Me session if query param is present
+    if st.session_state.get("user") is None and "session" in st.query_params:
+        try:
+            repo = get_repository()
+            restored = resolve_remember_session(repo, str(st.query_params["session"]))
+            if restored:
+                st.session_state["user"] = restored
+                st.session_state["is_guest"] = False
+        except DatabaseError:
+            pass
 
     if "_nav_target" in st.session_state:
         target = st.session_state.pop("_nav_target")
@@ -354,15 +372,30 @@ def _init_state() -> None:
 def main() -> None:
     _init_state()
 
-    h_brand, h_curr, h_refresh = st.columns([2.6, 1.35, 0.95])
+    user = st.session_state.get("user")
+    is_guest = bool(st.session_state.get("is_guest", False))
+
+    # Show Login / Registration page unless user signed in or chose Guest
+    if (user is None and not is_guest) or st.session_state.get("show_login_page"):
+        if st.session_state.get("show_login_page") and is_guest:
+            if st.button("← Back to Dashboard", key="back_to_dash_btn"):
+                st.session_state["show_login_page"] = False
+                st.rerun()
+        render_login_page()
+        return
+
+    h_brand, h_curr, h_refresh, h_auth = st.columns([2.25, 1.35, 0.85, 0.95])
     with h_brand:
+        user_label = (
+            f"Signed in as @{user['username']}" if user else "Guest Mode"
+        )
         st.markdown(
             f"""
             <div class="cl-brand">
               <div class="cl-logo">CL</div>
               <div>
                 <h1 class="cl-title">{APP_NAME}</h1>
-                <p class="cl-tagline">{APP_TAGLINE}</p>
+                <p class="cl-tagline">{APP_TAGLINE} · {user_label}</p>
               </div>
             </div>
             """,
@@ -384,7 +417,28 @@ def main() -> None:
             fetch_batch_market_data.clear()
             fetch_coin_history.clear()
             fetch_usd_exchange_rates.clear()
+            search_cryptocurrencies.clear()
             st.rerun()
+    with h_auth:
+        if user:
+            if st.button("Logout", width="stretch", key="global_logout_btn"):
+                try:
+                    revoke_remember_session(get_repository(), st.session_state.get("session_token"))
+                except DatabaseError:
+                    pass
+                st.session_state["user"] = None
+                st.session_state["is_guest"] = False
+                st.session_state["show_login_page"] = False
+                st.session_state.pop("session_token", None)
+                st.session_state.pop("wishlist_client_id", None)
+                st.session_state.pop("wishlist_cache", None)
+                if "session" in st.query_params:
+                    del st.query_params["session"]
+                st.rerun()
+        else:
+            if st.button("Sign In", type="primary", width="stretch", key="global_signin_btn"):
+                st.session_state["show_login_page"] = True
+                st.rerun()
 
     def _on_nav_change() -> None:
         val = st.session_state.get("main_nav")

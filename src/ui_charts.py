@@ -1,4 +1,4 @@
-"""Dark fintech UI card renderers, inline SVG sparklines, and lightweight Plotly chart builders."""
+"""Dark fintech UI card renderers, coin logos, inline SVG sparklines, and Plotly charts."""
 
 from __future__ import annotations
 
@@ -21,8 +21,34 @@ _RED = "#EF4444"
 _AMBER = "#F59E0B"
 
 
+def render_coin_logo_html(
+    logo_url: str | None,
+    symbol: str,
+    name: str = "",
+    size: int = 26,
+) -> str:
+    """Render crisp circular cryptocurrency logo with clean initial-badge fallback."""
+    safe_sym = html.escape((symbol or "?")[:4].upper())
+    safe_alt = html.escape(name or safe_sym)
+    fallback_svg = (
+        f"data:image/svg+xml;utf8,"
+        f"<svg xmlns='http://www.w3.org/2000/svg' width='{size}' height='{size}' viewBox='0 0 32 32'>"
+        f"<circle cx='16' cy='16' r='16' fill='%231E293B'/>"
+        f"<text x='16' y='20' text-anchor='middle' font-size='11' font-family='Arial' font-weight='bold' fill='%2338BDF8'>{safe_sym[:3]}</text>"
+        f"</svg>"
+    )
+    src = html.escape(logo_url) if logo_url else fallback_svg
+    return (
+        f'<img src="{src}" alt="{safe_alt} logo" width="{size}" height="{size}" '
+        f'loading="lazy" '
+        f'onerror="this.onerror=null;this.src=\'{fallback_svg}\';" '
+        f'style="width:{size}px;height:{size}px;border-radius:50%;object-fit:cover;'
+        f'vertical-align:middle;flex-shrink:0;background:#1E293B;border:1px solid rgba(148,163,184,0.22);" />'
+    )
+
+
 def render_sparkline_svg(prices: list[float] | None, is_positive: bool | None = None) -> str:
-    """Lightweight inline SVG 7-day mini price chart (zero Plotly overhead per card)."""
+    """Lightweight inline SVG 7-day mini price chart."""
     if not prices or len(prices) < 2:
         return '<span class="cl-muted">7D chart unavailable</span>'
 
@@ -30,7 +56,6 @@ def render_sparkline_svg(prices: list[float] | None, is_positive: bool | None = 
     if len(pts) < 2:
         return '<span class="cl-muted">7D chart unavailable</span>'
 
-    # Downsample to <= 28 points for fast, clean DOM rendering
     if len(pts) > 28:
         step = max(1, len(pts) // 28)
         pts = pts[::step] + [pts[-1]]
@@ -56,7 +81,7 @@ def render_sparkline_svg(prices: list[float] | None, is_positive: bool | None = 
 
 
 def render_kpi_grid_html(cards: list[dict[str, str]]) -> str:
-    """Render 4-column (2x2 on tablet/mobile) rounded fintech KPI cards."""
+    """Render 4-column (2x2 on tablet/mobile) rounded fintech KPI cards with optional coin logos."""
     parts: list[str] = ['<div class="cl-kpi-grid">']
     for c in cards:
         tone_class = {
@@ -65,9 +90,16 @@ def render_kpi_grid_html(cards: list[dict[str, str]]) -> str:
             "neutral": "cl-badge-neutral",
         }.get(c.get("badge_tone", "neutral"), "cl-badge-neutral")
 
+        logo_html = ""
+        if c.get("logo") or c.get("symbol"):
+            logo_html = render_coin_logo_html(
+                c.get("logo"), c.get("symbol", ""), c.get("title", ""), size=20
+            )
+
         parts.append(
             '<div class="cl-kpi-card">'
-            f'<div class="cl-kpi-title">{html.escape(c["title"])}</div>'
+            f'<div class="cl-kpi-title" style="display:flex;align-items:center;gap:6px;">'
+            f'{logo_html}<span>{html.escape(c["title"])}</span></div>'
             f'<div class="cl-kpi-value">{html.escape(c["value"])}</div>'
             f'<div class="cl-kpi-badge {tone_class}">{html.escape(c["badge_text"])}</div>'
             f'<div class="cl-kpi-sub">{html.escape(c["subtitle"])}</div>'
@@ -80,23 +112,33 @@ def render_kpi_grid_html(cards: list[dict[str, str]]) -> str:
 def render_comparison_cards_html(
     coin_a: dict[str, Any],
     coin_b: dict[str, Any],
-    period_days: int,
+    period_label: str | int,
 ) -> str:
-    """Render clean side-by-side comparison cards for Coin A and Coin B."""
+    """Render clean side-by-side comparison cards for Coin A and Coin B with logos."""
+    period_str = (
+        f"{period_label} Days" if isinstance(period_label, int) else str(period_label)
+    )
 
     def _card(coin: dict[str, Any], border_color: str) -> str:
         tone = "cl-badge-pos" if coin["pct_change"] >= 0 else "cl-badge-neg"
         arrow = "▲" if coin["pct_change"] >= 0 else "▼"
+        logo_html = render_coin_logo_html(
+            coin.get("logo"),
+            coin.get("symbol", ""),
+            coin.get("label", ""),
+            size=24,
+        )
         return (
             f'<div class="cl-cmp-card" style="border-top: 3px solid {border_color};">'
             '<div class="cl-cmp-head">'
-            f'<span class="cl-cmp-name">{html.escape(coin["label"])}</span>'
+            f'<span class="cl-cmp-name" style="display:flex;align-items:center;gap:8px;">'
+            f'{logo_html}<span>{html.escape(coin["label"])}</span></span>'
             f'<span class="cl-kpi-badge {tone}">{arrow} {coin["pct_change"]:+.2f}%</span>'
             "</div>"
             '<div class="cl-cmp-rows">'
             f'<div><span>Starting Price</span><strong>{html.escape(coin["start_price"])}</strong></div>'
             f'<div><span>Current Price</span><strong>{html.escape(coin["current_price"])}</strong></div>'
-            f'<div><span>Window</span><strong>{period_days} Days</strong></div>'
+            f'<div><span>Time Period</span><strong>{html.escape(period_str)}</strong></div>'
             f'<div><span>Normalized Start</span><strong>0.00%</strong></div>'
             "</div>"
             "</div>"

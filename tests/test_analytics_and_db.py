@@ -20,6 +20,15 @@ from src.analytics import (
     format_compact_money,
     format_money,
 )
+from src.auth import (
+    AuthError,
+    authenticate_user,
+    create_remember_session,
+    register_user,
+    resolve_remember_session,
+    revoke_remember_session,
+    verify_password,
+)
 from src.coinbase_client import CoinbaseAPIError, parse_coinbase_candles
 from src.config import POPULAR_COINS, SUPPORTED_CURRENCIES
 from src.database import MarketRepository, normalize_postgres_url
@@ -30,6 +39,7 @@ from src.market_api import (
     fetch_batch_market_data,
     fetch_coin_history,
     fetch_market_overview,
+    search_cryptocurrencies,
 )
 from src.ui_charts import (
     build_comparison_chart,
@@ -37,6 +47,7 @@ from src.ui_charts import (
     build_fluctuation_chart,
     build_price_chart,
     build_volume_chart,
+    render_coin_logo_html,
     render_comparison_cards_html,
     render_kpi_grid_html,
     render_sparkline_svg,
@@ -264,9 +275,85 @@ class CryptoLensLiveAndSpeedTests(unittest.TestCase):
                     with self.assertRaises(MarketAPIError):
                         fetch_coin_history("bitcoin")
 
+    def test_custom_date_range_and_coin_logos(self):
+        # Every curated coin has a logo URL
+        for coin in POPULAR_COINS:
+            self.assertTrue(coin.get("logo", "").startswith("https://"), f"Missing logo for {coin['symbol']}")
+
+        logo_html = render_coin_logo_html(POPULAR_COINS[0]["logo"], "BTC", "Bitcoin", size=28)
+        self.assertIn("<img", logo_html)
+        self.assertIn("Bitcoin logo", logo_html)
+
+        # Custom 15-day date window inside 38-day series
+        df = _make_history_df(days=38, start_price=100.0, base_vol=1_000_000.0)
+        start_d = df["trade_date"].iloc[10]
+        end_d = df["trade_date"].iloc[25]
+        p_custom = compute_price_analysis(df, start_date=start_d, end_date=end_d)
+        self.assertEqual(p_custom["start_date"], start_d)
+        self.assertEqual(p_custom["end_date"], end_d)
+        self.assertEqual(p_custom["period_days"], 15)
+
+        v_custom = compute_volatility_analysis(df, start_date=start_d, end_date=end_d)
+        self.assertEqual(v_custom["start_date"], start_d)
+        self.assertEqual(v_custom["end_date"], end_d)
+
+        vol_custom = compute_volume_analysis(df, start_date=start_d, end_date=end_d)
+        self.assertEqual(vol_custom["start_date"], start_d)
+        self.assertEqual(vol_custom["end_date"], end_d)
+
+        cmp_custom = compute_coin_comparison(
+            df, df, "BTC", "ETH", start_date=start_d, end_date=end_d
+        )
+        self.assertEqual(cmp_custom["start_date"], start_d)
+        self.assertEqual(cmp_custom["end_date"], end_d)
+        self.assertEqual(cmp_custom["period_days"], 15)
+
+        # Invalid custom date range raises ValueError cleanly
+        with self.assertRaises(ValueError):
+            compute_coin_comparison(df, df, "BTC", "ETH", start_date=end_d, end_date=start_d)
+
+        # Search suggestions match local popular coins & CoinGecko fallback
+        search_cryptocurrencies.clear()
+        sugs = search_cryptocurrencies("bit", limit=4)
+        self.assertTrue(any(s["id"] == "bitcoin" and s["thumb"].startswith("https://") for s in sugs))
+
         fetch_batch_market_data.clear()
         fetch_coin_history.clear()
         fetch_usd_exchange_rates.clear()
+        search_cryptocurrencies.clear()
+
+    def test_auth_register_login_bcrypt_and_remember_session(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = MarketRepository(database_url=None, sqlite_path=Path(tmpdir) / "auth.db")
+            repo.init_schema()
+
+            user = register_user(
+                repo,
+                username="surya_dev",
+                full_name="Surya Kiran",
+                email="Surya@Example.com",
+                password="Password123",
+                confirm_password="Password123",
+            )
+            self.assertEqual(user["email"], "surya@example.com")
+
+            raw = repo.query_one(
+                "SELECT password_hash FROM users WHERE user_id = {p}", (user["user_id"],)
+            )
+            self.assertTrue(raw["password_hash"].startswith("$2"))
+            self.assertTrue(verify_password("Password123", raw["password_hash"]))
+
+            logged_in = authenticate_user(repo, "surya_dev", "Password123")
+            self.assertEqual(logged_in["user_id"], user["user_id"])
+
+            with self.assertRaises(AuthError):
+                authenticate_user(repo, "surya_dev", "WrongPass99")
+
+            token = create_remember_session(repo, user["user_id"])
+            self.assertEqual(resolve_remember_session(repo, token)["user_id"], user["user_id"])
+            revoke_remember_session(repo, token)
+            self.assertIsNone(resolve_remember_session(repo, token))
+            repo.close()
 
 
 if __name__ == "__main__":

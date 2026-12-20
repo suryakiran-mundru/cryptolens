@@ -13,6 +13,7 @@ from src.views.helpers import (
     load_coin_history_or_error,
     load_live_market_snapshot,
     render_coin_and_period_controls,
+    render_selected_coin_header,
     render_source_strip,
     toggle_wishlist_item,
 )
@@ -25,24 +26,29 @@ def render_price_analysis() -> None:
         unsafe_allow_html=True,
     )
 
-    coin, period_days = render_coin_and_period_controls("price")
+    coin, period_cfg = render_coin_and_period_controls("price")
     currency = get_active_currency()
 
-    # Load historical daily series + cached batch live price
-    payload = load_coin_history_or_error(coin["id"])
+    payload = load_coin_history_or_error(
+        coin["id"], lookback_days=period_cfg["lookback_days"]
+    )
     if not payload:
         return
 
-    live_snapshot = load_live_market_snapshot()
+    live_snapshot = load_live_market_snapshot(extra_ids=(coin["id"],))
     live_coin = (live_snapshot or {}).get("by_id", {}).get(coin["id"], {})
     live_price_usd = live_coin.get("current_price")
+
+    render_selected_coin_header(coin, live_coin)
 
     try:
         res = compute_price_analysis(
             payload["df"],
-            period_days,
+            period_days=period_cfg["period_days"],
             fx_rate=currency["rate"],
             live_price_usd=live_price_usd,
+            start_date=period_cfg["start_date"],
+            end_date=period_cfg["end_date"],
         )
     except ValueError as exc:
         st.error(str(exc))
@@ -57,7 +63,6 @@ def render_price_analysis() -> None:
         freshness=freshness,
     )
 
-    # Quick Wishlist toggle for active coin
     wishlist_ids = {i["coin_id"] for i in get_cached_wishlist()}
     is_watched = coin["id"] in wishlist_ids
     if st.button(
@@ -69,40 +74,44 @@ def render_price_analysis() -> None:
         st.rerun()
 
     sym = currency["symbol"]
+    logo = live_coin.get("image") or coin.get("logo", "")
     pct = res["percentage_change"]
     delta_val = res["price_change"]
     is_up = pct >= 0
     arrow = "▲" if is_up else "▼"
     sign = "+" if delta_val >= 0 else "-"
+    span_days = res["period_days"]
 
     cards = [
         {
-            "title": "Latest Market Price" if res["uses_live_price"] else "Latest Daily Price",
+            "title": "Latest Market Price" if res["uses_live_price"] else "Ending Period Price",
+            "symbol": coin["symbol"],
+            "logo": logo,
             "value": format_money(res["current_price"], symbol=sym, rate=1.0),
             "badge_text": "API Periodic Live" if res["uses_live_price"] else f"As of {res['end_date'].strftime('%b %d, %Y')}",
             "badge_tone": "neutral",
             "subtitle": f"{coin['name']} ({coin['symbol']}) in {currency['code']}",
         },
         {
-            "title": f"{period_days}-Day Percentage Change",
+            "title": f"{span_days}-Day Percentage Change",
             "value": f"{pct:+.2f}%",
             "badge_text": f"{arrow} {sign}{format_money(abs(delta_val), symbol=sym, rate=1.0)}",
             "badge_tone": "pos" if is_up else "neg",
             "subtitle": f"From {format_money(res['starting_price'], symbol=sym, rate=1.0)} on {res['start_date'].strftime('%b %d')}",
         },
         {
-            "title": f"{period_days}-Day High",
+            "title": f"{span_days}-Day High",
             "value": format_money(res["highest_price"], symbol=sym, rate=1.0),
             "badge_text": "Period Peak",
             "badge_tone": "pos",
-            "subtitle": f"Highest price in {period_days}D window",
+            "subtitle": f"Highest price ({period_cfg['label']})",
         },
         {
-            "title": f"{period_days}-Day Low",
+            "title": f"{span_days}-Day Low",
             "value": format_money(res["lowest_price"], symbol=sym, rate=1.0),
             "badge_text": "Period Floor",
             "badge_tone": "neg",
-            "subtitle": f"Lowest price in {period_days}D window",
+            "subtitle": f"Lowest price ({period_cfg['label']})",
         },
     ]
     st.markdown(render_kpi_grid_html(cards), unsafe_allow_html=True)
@@ -110,8 +119,8 @@ def render_price_analysis() -> None:
 
     with st.container(border=True):
         st.markdown(
-            f'<p class="cl-card-title">{coin["name"]} ({coin["symbol"]}) — {period_days}-Day Price History ({currency["code"]})</p>'
-            f'<p class="cl-card-desc">Starting Price: {format_money(res["starting_price"], symbol=sym, rate=1.0)} → Latest Price: {format_money(res["current_price"], symbol=sym, rate=1.0)} ({pct:+.2f}%)</p>',
+            f'<p class="cl-card-title">{coin["name"]} ({coin["symbol"]}) — {period_cfg["label"]} Price History ({currency["code"]})</p>'
+            f'<p class="cl-card-desc">Starting Price: {format_money(res["starting_price"], symbol=sym, rate=1.0)} → Ending Price: {format_money(res["current_price"], symbol=sym, rate=1.0)} ({pct:+.2f}%)</p>',
             unsafe_allow_html=True,
         )
         fig = build_price_chart(

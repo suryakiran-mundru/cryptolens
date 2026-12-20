@@ -17,6 +17,7 @@ from src.views.helpers import (
     load_coin_history_or_error,
     load_live_market_snapshot,
     render_coin_and_period_controls,
+    render_selected_coin_header,
     render_source_strip,
 )
 
@@ -28,22 +29,28 @@ def render_volatility_analysis() -> None:
         unsafe_allow_html=True,
     )
 
-    coin, period_days = render_coin_and_period_controls("vol")
+    coin, period_cfg = render_coin_and_period_controls("vol")
     currency = get_active_currency()
 
-    payload = load_coin_history_or_error(coin["id"])
+    payload = load_coin_history_or_error(
+        coin["id"], lookback_days=period_cfg["lookback_days"]
+    )
     if not payload:
         return
 
-    live_snapshot = load_live_market_snapshot()
+    live_snapshot = load_live_market_snapshot(extra_ids=(coin["id"],))
     live_coin = (live_snapshot or {}).get("by_id", {}).get(coin["id"], {})
     live_price_usd = live_coin.get("current_price")
+
+    render_selected_coin_header(coin, live_coin)
 
     try:
         res = compute_volatility_analysis(
             payload["df"],
-            period_days,
+            period_days=period_cfg["period_days"],
             fx_rate=currency["rate"],
+            start_date=period_cfg["start_date"],
+            end_date=period_cfg["end_date"],
         )
     except ValueError as exc:
         st.error(str(exc))
@@ -57,6 +64,7 @@ def render_volatility_analysis() -> None:
         freshness=compute_freshness_status(payload),
     )
 
+    logo = live_coin.get("image") or coin.get("logo", "")
     live_sub = (
         f"Latest Live Price: {format_money(live_price_usd, symbol=currency['symbol'], rate=currency['rate'])}"
         if live_price_usd
@@ -66,6 +74,8 @@ def render_volatility_analysis() -> None:
     cards = [
         {
             "title": "Historical Volatility",
+            "symbol": coin["symbol"],
+            "logo": logo,
             "value": f"{res['volatility_pct']:.2f}%",
             "badge_text": res["level"],
             "badge_tone": res["tone"],
@@ -76,14 +86,14 @@ def render_volatility_analysis() -> None:
             "value": f"{res['max_gain_day_pct']:+.2f}%",
             "badge_text": "Best Daily Move",
             "badge_tone": "pos",
-            "subtitle": f"Historical daily return ({period_days}D)",
+            "subtitle": f"Historical daily return ({res['period_days']}D)",
         },
         {
             "title": "Largest Single-Day Drop",
             "value": f"{res['max_drop_day_pct']:+.2f}%",
             "badge_text": "Sharpest Pullback",
             "badge_tone": "neg",
-            "subtitle": f"Historical daily return ({period_days}D)",
+            "subtitle": f"Historical daily return ({res['period_days']}D)",
         },
         {
             "title": "Period Mean Price",
@@ -99,7 +109,7 @@ def render_volatility_analysis() -> None:
         f"""
         <div class="cl-callout">
           <strong>What this means:</strong> {res['explanation']}<br>
-          <span class="cl-muted">Historical volatility is calculated from completed daily historical closes (not intraday live ticks).
+          <span class="cl-muted">Historical volatility is calculated from completed daily historical closes.
           Low volatility means historical prices experienced relatively smaller fluctuations; high volatility means larger fluctuations.
           <strong>Historical volatility does not predict future performance.</strong></span>
         </div>

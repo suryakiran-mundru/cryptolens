@@ -43,6 +43,24 @@ SCHEMA_STATEMENTS = [
         PRIMARY KEY (client_id, coin_id)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        user_id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        full_name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_sessions (
+        session_token TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
 ]
 
 UPSERT_CANDLES_SQL = """
@@ -184,6 +202,26 @@ class MarketRepository:
                 cur.execute(stmt)
             conn.commit()
         self._schema_ready = True
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        self.init_schema()
+        formatted = sql.replace("{p}", self.ph)
+        with self._session() as conn:
+            cur = conn.cursor()
+            cur.execute(formatted, params)
+            conn.commit()
+
+    def query_one(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        self.init_schema()
+        formatted = sql.replace("{p}", self.ph)
+        with self._session() as conn:
+            cur = conn.cursor()
+            cur.execute(formatted, params)
+            row = cur.fetchone()
+            if row is None:
+                return None
+            cols = [desc[0] for desc in cur.description]
+        return dict(zip(cols, row))
 
     def upsert_candles(self, records: list[dict[str, Any]]) -> int:
         """Insert or update historical daily candles idempotently."""

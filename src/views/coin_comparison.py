@@ -1,21 +1,23 @@
-"""Section 5: Coin Comparison — Which of the two cryptocurrencies performed better?"""
+"""Section 5: Coin Comparison — Compare two coins with 7D, 30D, or Custom Time Period & Logos."""
 
 from __future__ import annotations
 
 import streamlit as st
 
 from src.analytics import compute_coin_comparison, format_money
-from src.config import COINS_BY_ID, DEFAULT_PERIOD, PERIOD_OPTIONS, POPULAR_COINS
 from src.market_api import compute_freshness_status
 from src.ui_charts import (
     PLOTLY_CONFIG,
     build_comparison_chart,
+    render_coin_logo_html,
     render_comparison_cards_html,
 )
 from src.views.helpers import (
     get_active_currency,
+    get_available_coins_map,
     load_coin_history_or_error,
     load_live_market_snapshot,
+    render_period_selector_with_custom,
     render_source_strip,
 )
 
@@ -28,25 +30,23 @@ def render_coin_comparison() -> None:
     )
 
     currency = get_active_currency()
-    coin_ids = [c["id"] for c in POPULAR_COINS]
+    coins_map = get_available_coins_map()
+    coin_ids = list(coins_map.keys())
+
     default_a = st.session_state.get("compare_coin_a", st.session_state.get("selected_coin_id", "bitcoin"))
-    if default_a not in COINS_BY_ID:
+    if default_a not in coins_map:
         default_a = "bitcoin"
     default_b = st.session_state.get("compare_coin_b", "ethereum")
-    if default_b not in COINS_BY_ID or default_b == default_a:
+    if default_b not in coins_map or default_b == default_a:
         default_b = "solana" if default_a != "solana" else "ethereum"
 
-    default_period = st.session_state.get("selected_period_days", DEFAULT_PERIOD)
-    if default_period not in PERIOD_OPTIONS:
-        default_period = DEFAULT_PERIOD
-
-    c1, c2, c3 = st.columns([1.2, 1.2, 1.0])
+    c1, c2, c3 = st.columns([1.15, 1.15, 1.35])
     with c1:
         coin_a_id = st.selectbox(
             "Coin A",
             options=coin_ids,
             index=coin_ids.index(default_a),
-            format_func=lambda cid: f"{COINS_BY_ID[cid]['name']} ({COINS_BY_ID[cid]['symbol']})",
+            format_func=lambda cid: f"{coins_map[cid]['name']} ({coins_map[cid]['symbol']})",
             key="cmp_select_a",
         )
     with c2:
@@ -54,39 +54,47 @@ def render_coin_comparison() -> None:
             "Coin B",
             options=coin_ids,
             index=coin_ids.index(default_b),
-            format_func=lambda cid: f"{COINS_BY_ID[cid]['name']} ({COINS_BY_ID[cid]['symbol']})",
+            format_func=lambda cid: f"{coins_map[cid]['name']} ({coins_map[cid]['symbol']})",
             key="cmp_select_b",
         )
     with c3:
-        period_days = (
-            st.segmented_control(
-                "Period",
-                options=PERIOD_OPTIONS,
-                default=default_period,
-                format_func=lambda d: f"{d} Days",
-                key="cmp_period",
-            )
-            or default_period
-        )
+        period_cfg = render_period_selector_with_custom("cmp")
 
     st.session_state["compare_coin_a"] = coin_a_id
     st.session_state["compare_coin_b"] = coin_b_id
-    st.session_state["selected_period_days"] = int(period_days)
 
-    meta_a = COINS_BY_ID[coin_a_id]
-    meta_b = COINS_BY_ID[coin_b_id]
+    meta_a = coins_map[coin_a_id]
+    meta_b = coins_map[coin_b_id]
 
-    payload_a = load_coin_history_or_error(coin_a_id)
+    lookback = period_cfg["lookback_days"]
+    payload_a = load_coin_history_or_error(coin_a_id, lookback_days=lookback)
     if not payload_a:
         return
-    payload_b = payload_a if coin_b_id == coin_a_id else load_coin_history_or_error(coin_b_id)
+    payload_b = payload_a if coin_b_id == coin_a_id else load_coin_history_or_error(coin_b_id, lookback_days=lookback)
     if not payload_b:
         return
 
-    live_snapshot = load_live_market_snapshot()
+    live_snapshot = load_live_market_snapshot(extra_ids=(coin_a_id, coin_b_id))
     by_id = (live_snapshot or {}).get("by_id", {})
-    live_a_usd = by_id.get(coin_a_id, {}).get("current_price")
-    live_b_usd = by_id.get(coin_b_id, {}).get("current_price")
+    live_a = by_id.get(coin_a_id, {})
+    live_b = by_id.get(coin_b_id, {})
+
+    logo_a = live_a.get("image") or meta_a.get("logo", "")
+    logo_b = live_b.get("image") or meta_b.get("logo", "")
+
+    # Show selected coins with official logos
+    st.markdown(
+        f'<div style="display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:0.15rem 0 0.65rem 0;">'
+        f'<span style="display:inline-flex;align-items:center;gap:7px;font-weight:700;color:#F8FAFC;">'
+        f'{render_coin_logo_html(logo_a, meta_a["symbol"], meta_a["name"], 26)}'
+        f'{meta_a["name"]} ({meta_a["symbol"]})</span>'
+        f'<span style="color:#38BDF8;font-weight:700;font-size:0.85rem;">VS</span>'
+        f'<span style="display:inline-flex;align-items:center;gap:7px;font-weight:700;color:#F8FAFC;">'
+        f'{render_coin_logo_html(logo_b, meta_b["symbol"], meta_b["name"], 26)}'
+        f'{meta_b["name"]} ({meta_b["symbol"]})</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
 
     try:
         res = compute_coin_comparison(
@@ -94,10 +102,12 @@ def render_coin_comparison() -> None:
             payload_b["df"],
             meta_a["symbol"],
             meta_b["symbol"],
-            int(period_days),
+            period_days=period_cfg["period_days"],
             fx_rate=currency["rate"],
-            live_price_a_usd=live_a_usd,
-            live_price_b_usd=live_b_usd,
+            live_price_a_usd=live_a.get("current_price"),
+            live_price_b_usd=live_b.get("current_price"),
+            start_date=period_cfg["start_date"],
+            end_date=period_cfg["end_date"],
         )
     except ValueError as exc:
         st.error(str(exc))
@@ -115,18 +125,22 @@ def render_coin_comparison() -> None:
     st.markdown(
         render_comparison_cards_html(
             coin_a={
-                "label": f"Coin A: {meta_a['name']} ({meta_a['symbol']})",
+                "label": f"{meta_a['name']} ({meta_a['symbol']})",
+                "symbol": meta_a["symbol"],
+                "logo": logo_a,
                 "start_price": format_money(res["starting_price_a"], symbol=sym, rate=1.0),
                 "current_price": format_money(res["current_price_a"], symbol=sym, rate=1.0),
                 "pct_change": res["pct_change_a"],
             },
             coin_b={
-                "label": f"Coin B: {meta_b['name']} ({meta_b['symbol']})",
+                "label": f"{meta_b['name']} ({meta_b['symbol']})",
+                "symbol": meta_b["symbol"],
+                "logo": logo_b,
                 "start_price": format_money(res["starting_price_b"], symbol=sym, rate=1.0),
                 "current_price": format_money(res["current_price_b"], symbol=sym, rate=1.0),
                 "pct_change": res["pct_change_b"],
             },
-            period_days=int(period_days),
+            period_label=period_cfg["label"],
         ),
         unsafe_allow_html=True,
     )
@@ -135,7 +149,7 @@ def render_coin_comparison() -> None:
     if coin_a_id == coin_b_id or spread < 0.01:
         summary_msg = (
             f"<strong>Equal Performance:</strong> {meta_a['symbol']} and {meta_b['symbol']} moved "
-            f"{res['pct_change_a']:+.2f}% over this {period_days}-day period."
+            f"{res['pct_change_a']:+.2f}% from {res['start_date'].strftime('%b %d, %Y')} to {res['end_date'].strftime('%b %d, %Y')}."
         )
     else:
         winner = meta_a if res["spread_pp"] >= 0 else meta_b
@@ -143,8 +157,8 @@ def render_coin_comparison() -> None:
         summary_msg = (
             f"<strong>{winner['name']} ({winner['symbol']})</strong> outperformed "
             f"<strong>{loser['name']} ({loser['symbol']})</strong> by "
-            f"<strong>+{spread:.2f} percentage points</strong> from {res['start_date'].strftime('%b %d')} "
-            f"to {res['end_date'].strftime('%b %d')}."
+            f"<strong>+{spread:.2f} percentage points</strong> between {res['start_date'].strftime('%b %d, %Y')} "
+            f"and {res['end_date'].strftime('%b %d, %Y')}."
         )
 
     st.markdown(
@@ -160,7 +174,7 @@ def render_coin_comparison() -> None:
 
     with st.container(border=True):
         st.markdown(
-            f'<p class="cl-card-title">{meta_a["symbol"]} vs. {meta_b["symbol"]} — Normalized Performance (% Change)</p>'
+            f'<p class="cl-card-title">{meta_a["symbol"]} vs. {meta_b["symbol"]} — Normalized Performance ({period_cfg["label"]})</p>'
             '<p class="cl-card-desc">Both lines begin at 0.00% on the exact same start date.</p>',
             unsafe_allow_html=True,
         )
